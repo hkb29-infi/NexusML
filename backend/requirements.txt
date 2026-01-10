@@ -1,12 +1,11 @@
 fastapi
 uvicorn
-sqlalchemy
+sqlalchemy>=2.0,<2.1
 psycopg2-binary
 redis
-python-jose
-passlib[bcrypt]
+python-jose[cryptography]
+bcrypt
 python-multipart
-alembic
 requests
-pydantic
+pydantic>=2.0,<3
 pydantic-settings
