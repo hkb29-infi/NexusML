@@ -1,26 +1,23 @@
+import time
 import redis
-import json
 from sqlalchemy.orm import Session
 from typing import List, Optional
 import uuid
 
+from backend.core.config import settings
 from backend.models.job import Job
-from backend.schemas.job import JobCreate, JobUpdate
+from backend.schemas.job import JobCreate, WorkerJobUpdate
 
 class JobService:
     def __init__(self):
-        self.redis_client = redis.Redis(
-            host="redis",
-            port=6379,
-            decode_responses=True
-        )
+        self.redis_client = redis.Redis.from_url(settings.REDIS_URL, decode_responses=True)
     
     def create_job(self, db: Session, job_data: JobCreate, user_id: uuid.UUID) -> Job:
         """Create a new job in database."""
         job = Job(
             user_id=user_id,
             name=job_data.name,
-            config=job_data.config,
+            config=job_data.config.model_dump(),
             status="queued",
             priority=job_data.priority,
             gpu_count=job_data.gpu_count,
@@ -31,25 +28,22 @@ class JobService:
         db.refresh(job)
         return job
     
-    def enqueue_job(self, db: Session, job_id: uuid.UUID):
+    def enqueue_job(self, db: Session, job_id: uuid.UUID) -> bool:
         """Add job to Redis queue for execution."""
-        # Use sorted set for priority queue
-        # Score = (priority * -1000000) + timestamp
-        # This ensures higher priority jobs are processed first
-        import time
         job = self.get_job(db, job_id)
-        score = -job.priority * 1000000 + time.time()
-        
-        self.redis_client.zadd(
-            "job_queue",
-            {str(job_id): score}
-        )
+        if job is None or job.status != "queued":
+            return False
+
+        # The timestamp preserves FIFO ordering within each priority band.
+        score = (10 - job.priority) * 10_000_000_000 + time.time()
+        self.redis_client.zadd("job_queue", {str(job_id): score})
+        return True
 
     def dequeue_job(self):
-        """Pop highest priority job from queue."""
-        job_id = self.redis_client.zpopmin("job_queue")
+        """Block until the highest-priority job is available."""
+        job_id = self.redis_client.bzpopmin("job_queue", timeout=5)
         if job_id:
-            return job_id[0][0]
+            return job_id[1]
         return None
     
     def get_job(self, db: Session, job_id: uuid.UUID) -> Optional[Job]:
@@ -72,13 +66,27 @@ class JobService:
         
         return query.order_by(Job.created_at.desc()).offset(skip).limit(limit).all()
     
-    def update_job(self, db: Session, job_id: uuid.UUID, update_data: JobUpdate) -> Job:
-        """Update job details."""
+    def update_job(
+        self,
+        db: Session,
+        job_id: uuid.UUID,
+        update_data: WorkerJobUpdate,
+    ) -> Optional[Job]:
+        """Apply a worker lifecycle update."""
         job = self.get_job(db, job_id)
         if not job:
             return None
-        
-        update_dict = update_data.dict(exclude_unset=True)
+        target_status = update_data.status
+        if job.status == "cancelled":
+            return job if target_status == "cancelled" else None
+        if job.status in {"completed", "failed"}:
+            return job if target_status == job.status else None
+        if target_status == "running" and job.status != "queued":
+            return None
+        if target_status in {"completed", "failed", "cancelled"} and job.status != "running":
+            return None
+
+        update_dict = update_data.model_dump(exclude_unset=True)
         for key, value in update_dict.items():
             setattr(job, key, value)
         
@@ -92,9 +100,9 @@ class JobService:
         if not job:
             return False
         
-        if job.status in ["queued"]:
-            # Remove from Redis queue
+        if job.status == "queued":
             self.redis_client.zrem("job_queue", str(job_id))
+        self.redis_client.set(f"cancel_job:{job_id}", "1", ex=3600)
         
         job.status = "cancelled"
         db.commit()

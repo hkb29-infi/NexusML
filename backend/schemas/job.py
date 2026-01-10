@@ -1,30 +1,33 @@
 from pydantic import BaseModel, Field
-from typing import Optional, Dict, Any, List
+from typing import Literal, Optional, Dict, Any
 from datetime import datetime
 import uuid
 
+
 class JobConfig(BaseModel):
-    model: str
-    dataset: str
-    epochs: int
-    batch_size: int
-    learning_rate: float
-    optimizer: str = "adam"
-    # Add more fields as needed
+    model: Literal["resnet18", "resnet50"]
+    dataset: Literal["cifar10"]
+    epochs: int = Field(ge=1, le=1000)
+    batch_size: int = Field(ge=1, le=1024)
+    learning_rate: float = Field(gt=0, le=1)
+    optimizer: Literal["adam", "sgd"] = "adam"
+
 
 class JobCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=255)
-    config: Dict[str, Any]
-    gpu_count: int = Field(default=1, ge=1, le=8)
-    memory_gb: int = Field(default=16, ge=8, le=128)
+    config: JobConfig
+    gpu_count: int = Field(default=0, ge=0, le=8)
+    memory_gb: int = Field(default=8, ge=1, le=128)
     priority: int = Field(default=0, ge=0, le=10)
 
-class JobUpdate(BaseModel):
-    name: Optional[str] = None
-    status: Optional[str] = None
+
+class WorkerJobUpdate(BaseModel):
+    status: Literal["running", "completed", "failed", "cancelled"]
     error_message: Optional[str] = None
     output_path: Optional[str] = None
-    metrics: Optional[Dict[str, Any]] = None
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+
 
 class JobResponse(BaseModel):
     id: uuid.UUID

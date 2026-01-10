@@ -1,6 +1,5 @@
 from backend.database import Base
+from backend.models.job import Artifact, Job, Metric
+from backend.models.user import User
 
-# This file makes 'models' a package and exports Base
-# Individual model files will be imported here later
-
-__all__ = ["Base"]
+__all__ = ["Artifact", "Base", "Job", "Metric", "User"]

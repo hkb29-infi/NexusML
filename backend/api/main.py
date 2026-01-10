@@ -1,4 +1,4 @@
-from fastapi import FastAPI, Depends, HTTPException, status
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 import uvicorn
@@ -8,7 +8,6 @@ from backend.models import Base
 from backend.api.routes import jobs, auth, experiments, metrics
 from backend.core.config import settings
 
-# Create tables
 Base.metadata.create_all(bind=engine)
 
 app = FastAPI(
