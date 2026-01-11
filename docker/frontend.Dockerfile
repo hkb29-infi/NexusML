@@ -1,12 +1,10 @@
-FROM node:18
+FROM node:22-slim
 
 WORKDIR /app
 
-COPY frontend/package.json ./
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/ ./
 
-RUN npm install
-
-COPY frontend/src ./src
-COPY frontend/public ./public
-
-CMD ["npx", "react-scripts", "start"]
+EXPOSE 3000
+CMD ["npm", "run", "start"]
