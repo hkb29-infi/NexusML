@@ -133,12 +133,14 @@ def train():
         # Save checkpoint
         checkpoint_dir = Path("./checkpoints")
         checkpoint_dir.mkdir(exist_ok=True)
+        checkpoint_path = checkpoint_dir / f"checkpoint_epoch_{{epoch+1}}.pt"
         torch.save({{
             'epoch': epoch,
             'model_state_dict': model.state_dict(),
             'optimizer_state_dict': optimizer.state_dict(),
             'loss': avg_loss,
-        }}, checkpoint_dir / f"checkpoint_epoch_{{epoch+1}}.pt")
+        }}, checkpoint_path)
+        print(f"Saved {{checkpoint_path.name}} to {{checkpoint_dir}}/")
     
     # Save final model
     output_dir = Path("./output")

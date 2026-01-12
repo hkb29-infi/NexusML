@@ -34,6 +34,35 @@ Open:
 
 Create an account in the dashboard, then submit a run. The worker consumes jobs in priority order, creates a training container, and records status and metrics through authenticated internal API endpoints. Checkpoints and final model files remain in the `training_data` Docker volume, organized under `jobs/<job-id>/`.
 
+## Demo captures
+
+The dashboard provides the operator-facing surface for the complete flow: authenticate, configure a PyTorch run, watch the Redis-backed execution queue, and inspect metrics returned by the FastAPI REST API.
+
+### Sign-in
+
+![NexusML sign-in screen](docs/screenshots/nexusml-login.png)
+
+### Training workspace
+
+![NexusML training workspace](docs/screenshots/nexusml-dashboard.png)
+
+The workspace includes job configuration, model and dataset selection, priority and resource controls, queue status, and a telemetry panel for metric history. The dashboard capture shows the responsive mobile layout; run the full Compose stack to populate it with live jobs and metrics.
+
+### Representative worker output
+
+When a worker starts a run, its container output includes the device, epoch progress, and checkpoint activity:
+
+```text
+[INFO] Received job: 8f3a...
+Using device: cuda
+Epoch: 1/5 | Batch: 10/782 | Loss: 1.8421 | Acc: 32.50%
+[INFO] Saved checkpoint_epoch_1.pt to /workspace/jobs/8f3a.../checkpoints/
+Epoch 1 completed: Avg Loss: 1.6248, Accuracy: 38.71%
+[INFO] Saved checkpoint_epoch_2.pt to /workspace/jobs/8f3a.../checkpoints/
+```
+
+The dashboard then retrieves the recorded `train_loss`, `train_accuracy`, `epoch_loss`, and `epoch_accuracy` series from `GET /api/jobs/{job_id}/metrics`. Checkpoint files and `final_model.pt` remain under the job's shared named-volume directory.
+
 To list the local volume:
 
 ```powershell
