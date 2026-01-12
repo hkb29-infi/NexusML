@@ -12,6 +12,7 @@ from datetime import datetime
 # Job configuration
 JOB_ID = "{job_id}"
 API_URL = os.getenv("API_URL", "http://backend:8000")
+WORKER_TOKEN = os.environ["WORKER_TOKEN"]
 
 # Training configuration
 MODEL_NAME = "{model}"
@@ -24,15 +25,18 @@ OPTIMIZER = "{optimizer}"
 def log_metric(step, metric_name, metric_value):
     """Log metric to API."""
     try:
-        requests.post(
-            f"{{API_URL}}/api/jobs/{{JOB_ID}}/metrics",
+        response = requests.post(
+            f"{{API_URL}}/api/internal/jobs/{{JOB_ID}}/metrics",
             json={{
                 "step": step,
                 "metric_name": metric_name,
                 "metric_value": metric_value,
                 "timestamp": datetime.utcnow().isoformat()
-            }}
+            }},
+            headers={{"X-Worker-Token": WORKER_TOKEN}},
+            timeout=30,
         )
+        response.raise_for_status()
     except Exception as e:
         print(f"Failed to log metric: {{e}}")
 
