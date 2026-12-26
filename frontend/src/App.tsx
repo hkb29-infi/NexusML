@@ -22,6 +22,8 @@ type Job = {
 type Metric = { step: number; value: number; timestamp: string };
 type MetricsResponse = { job_id: string; metrics: Record<string, Metric[]> };
 
+class SessionExpiredError extends Error {}
+
 async function api<T>(path: string, token?: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers);
   if (options.body && !headers.has("Content-Type")) {
@@ -30,6 +32,9 @@ async function api<T>(path: string, token?: string, options: RequestInit = {}): 
   if (token) headers.set("Authorization", `Bearer ${token}`);
   const response = await fetch(`${API_URL}${path}`, { ...options, headers });
   if (!response.ok) {
+    if (response.status === 401 && token) {
+      throw new SessionExpiredError("Your session expired. Please sign in again.");
+    }
     const body = await response.json().catch(() => null);
     const detail = body && typeof body.detail === "string" ? body.detail : response.statusText;
     throw new Error(detail || `Request failed (${response.status})`);
@@ -59,11 +64,30 @@ function App() {
   const [gpuCount, setGpuCount] = useState(0);
   const [memoryGb, setMemoryGb] = useState(8);
 
+  function handleApiError(reason: unknown, fallback: string) {
+    if (reason instanceof SessionExpiredError) {
+      localStorage.removeItem("nexusml-token");
+      setToken("");
+      setJobs([]);
+      setSelectedJobId("");
+      setMetrics({});
+      setRegistering(false);
+      setPassword("");
+      setError(reason.message);
+      return;
+    }
+    setError(reason instanceof Error ? reason.message : fallback);
+  }
+
   const loadJobs = useCallback(async () => {
     if (!token) return;
-    const result = await api<Job[]>("/api/jobs/", token);
-    setJobs(result);
-    setSelectedJobId((current) => current || result[0]?.id || "");
+    try {
+      const result = await api<Job[]>("/api/jobs/", token);
+      setJobs(result);
+      setSelectedJobId((current) => current || result[0]?.id || "");
+    } catch (reason) {
+      handleApiError(reason, "Could not load jobs");
+    }
   }, [token]);
 
   useEffect(() => {
@@ -77,7 +101,7 @@ function App() {
           setSelectedJobId((current) => current || result[0]?.id || "");
         }
       } catch (reason) {
-        if (active) setError(reason instanceof Error ? reason.message : "Could not load jobs");
+        if (active) handleApiError(reason, "Could not load jobs");
       }
     };
     void refresh();
@@ -96,7 +120,7 @@ function App() {
         const result = await api<MetricsResponse>(`/api/jobs/${selectedJobId}/metrics`, token);
         if (active) setMetrics(result.metrics);
       } catch (reason) {
-        if (active) setError(reason instanceof Error ? reason.message : "Could not load metrics");
+        if (active) handleApiError(reason, "Could not load metrics");
       }
     };
     void refresh();
@@ -159,7 +183,7 @@ function App() {
       setJobs((current) => [job, ...current]);
       setSelectedJobId(job.id);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Could not submit job");
+      handleApiError(reason, "Could not submit job");
     } finally {
       setBusy(false);
     }
@@ -171,7 +195,7 @@ function App() {
       await api(`/api/jobs/${job.id}`, token, { method: "DELETE" });
       await loadJobs();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Could not cancel job");
+      handleApiError(reason, "Could not cancel job");
     }
   }
 
@@ -179,7 +203,11 @@ function App() {
     localStorage.removeItem("nexusml-token");
     setToken("");
     setJobs([]);
+    setSelectedJobId("");
     setMetrics({});
+    setRegistering(false);
+    setPassword("");
+    setError("");
   }
 
   if (!token) {
@@ -287,6 +315,13 @@ function App() {
                     })}
                 </div>
                 {selectedJob.error_message && <p className="error job-error">{selectedJob.error_message}</p>}
+                {Object.entries(metrics).some(([, values]) => values.length > 1) && (
+                  <div className="metric-charts">
+                    {Object.entries(metrics)
+                      .filter(([, values]) => values.length > 1)
+                      .map(([name, values]) => <MetricChart key={name} name={name} values={values} />)}
+                  </div>
+                )}
                 {Object.entries(metrics).map(([name, values]) => <MetricTable key={name} name={name} values={values} />)}
               </>
             )}
@@ -295,6 +330,54 @@ function App() {
       </section>
       <footer>PyTorch · PostgreSQL · Redis · Docker-isolated execution</footer>
     </main>
+  );
+}
+
+function MetricChart({ name, values }: { name: string; values: Metric[] }) {
+  const width = 440;
+  const height = 170;
+  const margin = { top: 12, right: 12, bottom: 24, left: 48 };
+  const plotWidth = width - margin.left - margin.right;
+  const plotHeight = height - margin.top - margin.bottom;
+  const minValue = values.reduce((min, metric) => Math.min(min, metric.value), values[0].value);
+  const maxValue = values.reduce((max, metric) => Math.max(max, metric.value), values[0].value);
+  const valueRange = maxValue - minValue || 1;
+  const points = values.map((metric, index) => ({
+    x: values.length === 1
+      ? margin.left + plotWidth / 2
+      : margin.left + (index / (values.length - 1)) * plotWidth,
+    y: margin.top + ((maxValue - metric.value) / valueRange) * plotHeight,
+  }));
+  const path = points
+    .map((point, index) => `${index === 0 ? "M" : "L"} ${point.x.toFixed(1)} ${point.y.toFixed(1)}`)
+    .join(" ");
+  const latest = values[values.length - 1];
+  const tone = name.includes("accuracy") ? "blue" : "gold";
+  const title = name.replaceAll("_", " ");
+
+  return (
+    <article className={`metric-chart ${tone}`}>
+      <div className="metric-chart-heading">
+        <span>{title}</span>
+        <strong>{latest.value.toFixed(3)}</strong>
+      </div>
+      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${title} by training step`}>
+        {[0, 0.5, 1].map((fraction) => {
+          const y = margin.top + fraction * plotHeight;
+          const value = maxValue - fraction * valueRange;
+          return (
+            <g key={fraction}>
+              <line className="chart-grid" x1={margin.left} x2={width - margin.right} y1={y} y2={y} />
+              <text className="chart-axis" x={margin.left - 8} y={y + 3} textAnchor="end">{value.toFixed(2)}</text>
+            </g>
+          );
+        })}
+        <path className="chart-line" d={path} />
+        <circle className="chart-point" cx={points[points.length - 1].x} cy={points[points.length - 1].y} r="4" />
+        <text className="chart-axis" x={margin.left} y={height - 5}>{values[0].step}</text>
+        <text className="chart-axis" x={width - margin.right} y={height - 5} textAnchor="end">{latest.step}</text>
+      </svg>
+    </article>
   );
 }
 
