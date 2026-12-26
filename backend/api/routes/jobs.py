@@ -1,7 +1,11 @@
 from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from typing import List
+import tempfile
 import uuid
+import zipfile
+from pathlib import Path
 
 from backend.database import get_db
 from backend.schemas.job import JobCreate, JobResponse, WorkerJobUpdate
@@ -12,6 +16,8 @@ from backend.models.job import Job
 from backend.core.config import settings
 
 router = APIRouter()
+JOB_ARTIFACTS_ROOT = Path("/data/jobs")
+ARTIFACT_DIRECTORIES = ("checkpoints", "output")
 
 @router.post("/", response_model=JobResponse, status_code=status.HTTP_201_CREATED)
 def create_job(
@@ -125,6 +131,67 @@ def get_job_metrics(
     
     metrics = job_service.get_job_metrics(db, job_id, metric_name)
     return {"job_id": str(job_id), "metrics": metrics}
+
+
+@router.get("/{job_id}/artifacts")
+def download_job_artifacts(
+    job_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Download a job's available checkpoints and final model as a ZIP archive."""
+    job = job_service.get_job(db, job_id)
+    if job is None or job.user_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")
+    if job.status in {"queued", "running"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Artifacts are available after the training job finishes",
+        )
+
+    job_dir = JOB_ARTIFACTS_ROOT / str(job_id)
+    archive_file = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024, mode="w+b")
+    has_artifacts = False
+    try:
+        with zipfile.ZipFile(archive_file, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for directory_name in ARTIFACT_DIRECTORIES:
+                artifact_dir = job_dir / directory_name
+                if artifact_dir.is_symlink() or not artifact_dir.is_dir():
+                    continue
+                for file_path in sorted(artifact_dir.rglob("*")):
+                    if file_path.is_file() and not file_path.is_symlink():
+                        archive.write(file_path, file_path.relative_to(job_dir))
+                        has_artifacts = True
+    except OSError as exc:
+        archive_file.close()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to package job artifacts",
+        ) from exc
+
+    if not has_artifacts:
+        archive_file.close()
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No checkpoints or final model are available for this job",
+        )
+
+    archive_file.seek(0)
+
+    def stream_archive():
+        try:
+            while chunk := archive_file.read(64 * 1024):
+                yield chunk
+        finally:
+            archive_file.close()
+
+    return StreamingResponse(
+        stream_archive(),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="nexusml-job-{job_id}-artifacts.zip"'
+        },
+    )
 
 
 def require_worker_token(token: str) -> None:
