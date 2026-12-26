@@ -4,7 +4,7 @@ import uuid
 
 from backend.database import get_db
 from backend.schemas.metric import MetricCreate
-from backend.services import metric_service
+from backend.services.metric_service import metric_service
 from backend.api.deps import get_current_user
 from backend.models.user import User
 from backend.core.config import settings
