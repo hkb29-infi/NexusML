@@ -5,7 +5,7 @@ import uuid
 
 from backend.database import get_db
 from backend.schemas.job import JobCreate, JobResponse, WorkerJobUpdate
-from backend.services import job_service
+from backend.services.job_service import job_service
 from backend.api.deps import get_current_user
 from backend.models.user import User
 from backend.models.job import Job
@@ -140,7 +140,7 @@ def get_queued_jobs_for_worker(
     require_worker_token(x_worker_token)
     return (
         db.query(Job)
-        .filter(Job.status == "queued")
+        .filter(Job.status == "queued", Job.user_id.is_not(None))
         .order_by(Job.priority.desc(), Job.created_at.asc())
         .all()
     )
@@ -152,7 +152,11 @@ def get_running_jobs_for_worker(
     db: Session = Depends(get_db),
 ):
     require_worker_token(x_worker_token)
-    return db.query(Job).filter(Job.status == "running").all()
+    return (
+        db.query(Job)
+        .filter(Job.status == "running", Job.user_id.is_not(None))
+        .all()
+    )
 
 
 @router.get("/internal/{job_id}", response_model=JobResponse, include_in_schema=False)
