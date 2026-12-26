@@ -16,6 +16,7 @@ NexusML brings job submission, isolated training, live metrics, and model artifa
 - Configure a ResNet-18 or ResNet-50 run on CIFAR-10, with optimizer, learning rate, batch size, priority, GPU count, and memory limit.
 - Queue jobs in Redis by priority, with FIFO ordering for jobs at the same priority.
 - Run each job in its own Docker container and cancel queued or running work from the dashboard.
+- Detect workers that stop heartbeating and automatically retry stale jobs up to their configured retry limit.
 - Follow train and epoch loss/accuracy metrics in the dashboard, including charts and metric history.
 - Download a job's available checkpoints and final model as a ZIP archive.
 
@@ -30,7 +31,7 @@ flowchart LR
     Browser["React / TypeScript dashboard"]
     API["FastAPI REST API"]
     DB[("PostgreSQL")]
-    Queue[("Redis sorted-set queue")]
+    Queue[("Redis queue + heartbeat keys")]
     Worker["Single worker"]
     Training["Isolated PyTorch container"]
     Volume[("training_data named volume")]
@@ -39,6 +40,8 @@ flowchart LR
     API --> DB
     API --> Queue
     Queue -->|"BZPOPMIN: priority, then FIFO"| Worker
+    Worker -->|"heartbeat:<job_id>"| Queue
+    API -->|"15-second stale-job scan"| Queue
     Worker <-->|"job lifecycle"| API
     Worker -->|"Docker socket"| Training
     Training -->|"status and metrics"| API
@@ -46,7 +49,9 @@ flowchart LR
     API -->|"read-only artifact ZIP"| Volume
 ```
 
-The dashboard refreshes job and metric data every five seconds. The worker blocks on Redis `BZPOPMIN`, processes one job at a time, and starts a separate training container for each job. Checkpoints and final model files are kept in the shared `training_data` volume; the API mounts that volume read-only when assembling downloads.
+The dashboard refreshes job and metric data every five seconds. The worker blocks on Redis `BZPOPMIN`, processes one job at a time, and starts a separate training container for each job. While a container runs, the worker refreshes `heartbeat:<job_id>` every 10 seconds with a 30-second expiration. The API checks running jobs every 15 seconds; if a heartbeat has expired, it records the failure and requeues the job while retries remain. By default, a job may be retried three times after its initial attempt.
+
+Checkpoints and final model files are kept in the shared `training_data` volume; the API mounts that volume read-only when assembling downloads.
 
 ## Run locally
 
@@ -102,6 +107,17 @@ The named data volumes are retained when the stack is stopped, so job data and d
 | Priority | `0`-`10`; higher values run first, FIFO within a priority |
 | GPU count | `0`-`8` |
 | Memory limit | `1`-`128` GB |
+| Maximum retries | `0` or more; defaults to `3` retries after the first attempt |
+
+Heartbeat and reconciliation timings can be overridden through the environment variables consumed by Compose:
+
+| Variable | Default | Used by |
+| --- | --- | --- |
+| `JOB_HEARTBEAT_INTERVAL_SECONDS` | `10` | Worker heartbeat refresh |
+| `JOB_HEARTBEAT_TTL_SECONDS` | `30` | Worker heartbeat expiration and API startup grace period |
+| `JOB_RECONCILIATION_INTERVAL_SECONDS` | `15` | API stale-job scan |
+
+Keep the heartbeat TTL greater than the refresh interval.
 
 ## Job artifacts
 
