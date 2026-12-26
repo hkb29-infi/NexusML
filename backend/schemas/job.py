@@ -19,6 +19,7 @@ class JobCreate(BaseModel):
     gpu_count: int = Field(default=0, ge=0, le=8)
     memory_gb: int = Field(default=8, ge=1, le=128)
     priority: int = Field(default=0, ge=0, le=10)
+    max_retries: int = Field(default=3, ge=0)
 
 
 class WorkerJobUpdate(BaseModel):
@@ -35,6 +36,8 @@ class JobResponse(BaseModel):
     name: str
     status: str
     priority: int
+    retry_count: int
+    max_retries: int
     config: Dict[str, Any]
     created_at: datetime
     started_at: Optional[datetime] = None

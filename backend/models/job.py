@@ -15,6 +15,8 @@ class Job(Base):
     status = Column(String(20), nullable=False, default="queued")
     priority = Column(Integer, default=0)
     config = Column(JSON, nullable=False)
+    retry_count = Column(Integer, nullable=False, default=0, server_default="0")
+    max_retries = Column(Integer, nullable=False, default=3, server_default="3")
     
     created_at = Column(DateTime, default=datetime.utcnow)
     started_at = Column(DateTime, nullable=True)

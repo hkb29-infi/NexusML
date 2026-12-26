@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import declarative_base
 from sqlalchemy.orm import sessionmaker
 from backend.core.config import settings
@@ -15,3 +15,19 @@ def get_db():
         yield db
     finally:
         db.close()
+
+
+def migrate_job_retry_columns():
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "ALTER TABLE jobs "
+                "ADD COLUMN IF NOT EXISTS retry_count INTEGER NOT NULL DEFAULT 0"
+            )
+        )
+        connection.execute(
+            text(
+                "ALTER TABLE jobs "
+                "ADD COLUMN IF NOT EXISTS max_retries INTEGER NOT NULL DEFAULT 3"
+            )
+        )
