@@ -34,6 +34,8 @@ Open:
 
 Create an account in the dashboard, then submit a run. The worker consumes jobs in priority order, creates a training container, and records status and metrics through authenticated internal API endpoints. Checkpoints and final model files remain in the `training_data` Docker volume, organized under `jobs/<job-id>/`.
 
+Select a finished job in the dashboard and choose **Download artifacts** to export its available checkpoints and final model as a ZIP file. The archive contains the job's `checkpoints/` and `output/` files.
+
 ## Demo captures
 
 The dashboard provides the operator-facing surface for the complete flow: authenticate, configure a PyTorch run, watch the Redis-backed execution queue, and inspect metrics returned by the FastAPI REST API.
