@@ -1,0 +1,121 @@
+import unittest
+import uuid
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+
+from backend.models.job import Job
+from backend.services.job_service import JobService, STALE_JOB_ERROR
+
+
+class FakeRedis:
+    def __init__(self, heartbeats=()):
+        self.heartbeats = set(heartbeats)
+        self.entries = {}
+
+    def exists(self, key):
+        return key in self.heartbeats
+
+    def zadd(self, key, entries):
+        self.entries.update(entries)
+
+
+class FakeQuery:
+    def __init__(self, jobs):
+        self.jobs = jobs
+
+    def filter(self, *_):
+        return self
+
+    def with_for_update(self):
+        return self
+
+    def all(self):
+        return self.jobs
+
+    def first(self):
+        return self.jobs[0] if self.jobs else None
+
+
+class FakeSession:
+    def __init__(self, jobs):
+        self.jobs = jobs
+
+    def query(self, _):
+        return FakeQuery(self.jobs)
+
+    def commit(self):
+        pass
+
+    def rollback(self):
+        pass
+
+
+def make_running_job(*, retry_count=0, max_retries=3, started_at=None):
+    return SimpleNamespace(
+        id=uuid.uuid4(),
+        status="running",
+        priority=4,
+        retry_count=retry_count,
+        max_retries=max_retries,
+        started_at=started_at or datetime.utcnow() - timedelta(minutes=1),
+        completed_at=None,
+        error_message=None,
+    )
+
+
+class StaleJobRecoveryTests(unittest.TestCase):
+    def make_service(self, heartbeats=()):
+        service = JobService.__new__(JobService)
+        service.redis_client = FakeRedis(heartbeats)
+        return service
+
+    def test_running_job_with_heartbeat_is_left_untouched(self):
+        job = make_running_job()
+        service = self.make_service({f"heartbeat:{job.id}"})
+
+        stale_count = service.reconcile_stale_jobs(FakeSession([job]))
+
+        self.assertEqual(stale_count, 0)
+        self.assertEqual(job.status, "running")
+        self.assertEqual(job.retry_count, 0)
+        self.assertIsNone(job.error_message)
+        self.assertEqual(service.redis_client.entries, {})
+
+    def test_missing_heartbeat_marks_and_requeues_job_with_retries_left(self):
+        job = make_running_job()
+        service = self.make_service()
+
+        stale_count = service.reconcile_stale_jobs(FakeSession([job]))
+
+        self.assertEqual(stale_count, 1)
+        self.assertEqual(job.status, "queued")
+        self.assertEqual(job.retry_count, 1)
+        self.assertEqual(job.error_message, STALE_JOB_ERROR)
+        self.assertIsNone(job.started_at)
+        self.assertEqual(set(service.redis_client.entries), {str(job.id)})
+
+    def test_missing_heartbeat_fails_job_after_retry_limit(self):
+        job = make_running_job(retry_count=3, max_retries=3)
+        service = self.make_service()
+
+        stale_count = service.reconcile_stale_jobs(FakeSession([job]))
+
+        self.assertEqual(stale_count, 1)
+        self.assertEqual(job.status, "failed")
+        self.assertEqual(job.retry_count, 3)
+        self.assertEqual(job.error_message, STALE_JOB_ERROR)
+        self.assertEqual(service.redis_client.entries, {})
+
+    def test_recently_started_job_gets_heartbeat_grace_period(self):
+        job = make_running_job(started_at=datetime.utcnow())
+        service = self.make_service()
+
+        stale_count = service.reconcile_stale_jobs(FakeSession([job]))
+
+        self.assertEqual(stale_count, 0)
+        self.assertEqual(job.status, "running")
+        self.assertEqual(job.retry_count, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
