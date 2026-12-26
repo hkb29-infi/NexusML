@@ -54,6 +54,7 @@ function App() {
   const [metrics, setMetrics] = useState<Record<string, Metric[]>>({});
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [downloadingJobId, setDownloadingJobId] = useState("");
   const [jobName, setJobName] = useState("ResNet training");
   const [model, setModel] = useState("resnet18");
   const [epochs, setEpochs] = useState(5);
@@ -199,6 +200,37 @@ function App() {
     }
   }
 
+  async function downloadArtifacts(job: Job) {
+    setDownloadingJobId(job.id);
+    setError("");
+    try {
+      const response = await fetch(`${API_URL}/api/jobs/${job.id}/artifacts`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) {
+        if (response.status === 401) {
+          throw new SessionExpiredError("Your session expired. Please sign in again.");
+        }
+        const body = await response.json().catch(() => null);
+        const detail = body && typeof body.detail === "string" ? body.detail : response.statusText;
+        throw new Error(detail || `Request failed (${response.status})`);
+      }
+
+      const archiveUrl = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = archiveUrl;
+      link.download = `nexusml-job-${job.id}-artifacts.zip`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(archiveUrl), 1000);
+    } catch (reason) {
+      handleApiError(reason, "Could not download job artifacts");
+    } finally {
+      setDownloadingJobId("");
+    }
+  }
+
   function signOut() {
     localStorage.removeItem("nexusml-token");
     setToken("");
@@ -304,9 +336,30 @@ function App() {
           </section>
 
           <section className="panel metrics-panel">
-            <div className="panel-heading"><div><p className="eyebrow">TELEMETRY</p><h2>{selectedJob ? selectedJob.name : "Training metrics"}</h2></div>{selectedJob && <span className={`status-label ${selectedJob.status}`}>{selectedJob.status}</span>}</div>
+            <div className="panel-heading">
+              <div><p className="eyebrow">TELEMETRY</p><h2>{selectedJob ? selectedJob.name : "Training metrics"}</h2></div>
+              {selectedJob && (
+                <div className="metric-actions">
+                  <span className={`status-label ${selectedJob.status}`}>{selectedJob.status}</span>
+                  <button
+                    className="download-artifacts"
+                    type="button"
+                    disabled={["queued", "running"].includes(selectedJob.status) || downloadingJobId === selectedJob.id}
+                    onClick={() => void downloadArtifacts(selectedJob)}
+                    title="Download available checkpoints and final model as a ZIP"
+                  >
+                    {downloadingJobId === selectedJob.id ? "Preparing ZIP…" : "Download artifacts"}
+                  </button>
+                </div>
+              )}
+            </div>
             {!selectedJob ? <p className="muted metrics-empty">Select a job to inspect its training metrics.</p> : (
               <>
+                <p className="artifact-note">
+                  {["queued", "running"].includes(selectedJob.status)
+                    ? "Artifacts will be available after this run finishes."
+                    : "The ZIP contains any saved checkpoints and the final model."}
+                </p>
                 <div className="metric-cards">
                   {Object.entries(metrics).length === 0 ? <p className="muted metrics-empty">Metrics will appear when training starts.</p> :
                     Object.entries(metrics).map(([name, values]) => {
