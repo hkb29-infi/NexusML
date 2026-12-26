@@ -31,6 +31,7 @@ services:
       - "127.0.0.1:8000:8000"
     volumes:
       - ./backend:/backend
+      - training_data:/data:ro
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql://nexus:${POSTGRES_PASSWORD:-dev_password}@postgres:5432/nexusml}
       REDIS_URL: redis://redis:6379/0
