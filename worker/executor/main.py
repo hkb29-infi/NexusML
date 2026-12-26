@@ -119,6 +119,7 @@ class JobExecutor:
                 "WORKER_TOKEN": self.worker_token,
             },
             mem_limit=f"{job_data['memory_gb']}g",
+            shm_size=1024 * 1024 * 1024,
             device_requests=device_requests,
             labels={"nexusml.job_id": job_id},
         )
