@@ -1,9 +1,12 @@
 import json
 import logging
 import os
+import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Iterator
 
 import docker
 import redis
@@ -31,6 +34,19 @@ class JobExecutor:
         )
         self.training_volume = os.getenv("TRAINING_VOLUME_NAME", "nexusml_training_data")
         self.docker_network = os.getenv("DOCKER_NETWORK", "nexusml_default")
+        self.heartbeat_interval_seconds = int(
+            os.getenv("JOB_HEARTBEAT_INTERVAL_SECONDS", "10")
+        )
+        self.heartbeat_ttl_seconds = int(
+            os.getenv("JOB_HEARTBEAT_TTL_SECONDS", "30")
+        )
+        if self.heartbeat_interval_seconds < 1:
+            raise ValueError("JOB_HEARTBEAT_INTERVAL_SECONDS must be positive")
+        if self.heartbeat_ttl_seconds <= self.heartbeat_interval_seconds:
+            raise ValueError(
+                "JOB_HEARTBEAT_TTL_SECONDS must be greater than "
+                "JOB_HEARTBEAT_INTERVAL_SECONDS"
+            )
         self.workspace = Path("/data/jobs")
         self.workspace.mkdir(parents=True, exist_ok=True)
         self.template_path = Path("/workspace/templates/pytorch_template.py")
@@ -85,12 +101,6 @@ class JobExecutor:
             json.dump(job_data["config"], config_file, indent=2)
 
         script_path = self.generate_training_script(job_data, job_dir)
-        self.update_job_status(
-            job_id,
-            "running",
-            started_at=datetime.utcnow().isoformat(),
-        )
-
         device_requests = None
         if job_data["gpu_count"] > 0:
             device_requests = [
@@ -100,31 +110,80 @@ class JobExecutor:
                 )
             ]
 
-        container = self.docker_client.containers.run(
-            self.training_image,
-            command=["python", f"/workspace/jobs/{job_id}/{script_path.name}"],
-            name=f"nexusml-job-{job_id}",
-            detach=True,
-            remove=False,
-            network=self.docker_network,
-            working_dir=f"/workspace/jobs/{job_id}",
-            volumes={
-                self.training_volume: {
-                    "bind": "/workspace",
-                    "mode": "rw",
-                }
-            },
-            environment={
-                "API_URL": self.api_url,
-                "WORKER_TOKEN": self.worker_token,
-            },
-            mem_limit=f"{job_data['memory_gb']}g",
-            shm_size=1024 * 1024 * 1024,
-            device_requests=device_requests,
-            labels={"nexusml.job_id": job_id},
-        )
+        with self.job_heartbeat(job_id):
+            self.update_job_status(
+                job_id,
+                "running",
+                started_at=datetime.utcnow().isoformat(),
+                error_message=None,
+            )
+            container = self.docker_client.containers.run(
+                self.training_image,
+                command=["python", f"/workspace/jobs/{job_id}/{script_path.name}"],
+                name=f"nexusml-job-{job_id}",
+                detach=True,
+                remove=False,
+                network=self.docker_network,
+                working_dir=f"/workspace/jobs/{job_id}",
+                volumes={
+                    self.training_volume: {
+                        "bind": "/workspace",
+                        "mode": "rw",
+                    }
+                },
+                environment={
+                    "API_URL": self.api_url,
+                    "WORKER_TOKEN": self.worker_token,
+                },
+                mem_limit=f"{job_data['memory_gb']}g",
+                shm_size=1024 * 1024 * 1024,
+                device_requests=device_requests,
+                labels={"nexusml.job_id": job_id},
+            )
+            self.monitor_container(job_id, container)
 
-        self.monitor_container(job_id, container)
+    @contextmanager
+    def job_heartbeat(self, job_id: str) -> Iterator[None]:
+        heartbeat_key = f"heartbeat:{job_id}"
+        self.redis_client.set(
+            heartbeat_key,
+            "alive",
+            ex=self.heartbeat_ttl_seconds,
+        )
+        stop_event = threading.Event()
+        heartbeat_thread = threading.Thread(
+            target=self._refresh_heartbeat,
+            args=(job_id, heartbeat_key, stop_event),
+            name=f"heartbeat-{job_id}",
+            daemon=True,
+        )
+        try:
+            heartbeat_thread.start()
+            yield
+        finally:
+            stop_event.set()
+            if heartbeat_thread.is_alive():
+                heartbeat_thread.join()
+            try:
+                self.redis_client.delete(heartbeat_key)
+            except redis.RedisError:
+                logger.exception("Unable to delete heartbeat for job %s", job_id)
+
+    def _refresh_heartbeat(
+        self,
+        job_id: str,
+        heartbeat_key: str,
+        stop_event: threading.Event,
+    ) -> None:
+        while not stop_event.wait(self.heartbeat_interval_seconds):
+            try:
+                self.redis_client.set(
+                    heartbeat_key,
+                    "alive",
+                    ex=self.heartbeat_ttl_seconds,
+                )
+            except redis.RedisError:
+                logger.exception("Unable to refresh heartbeat for job %s", job_id)
 
     def monitor_container(self, job_id: str, container):
         cancelled = False
@@ -185,14 +244,14 @@ class JobExecutor:
             try:
                 container = self.docker_client.containers.get(f"nexusml-job-{job['id']}")
             except docker.errors.NotFound:
-                self.update_job_status(
+                logger.warning(
+                    "Training container for job %s is missing; waiting for "
+                    "heartbeat expiration recovery",
                     job["id"],
-                    "failed",
-                    completed_at=datetime.utcnow().isoformat(),
-                    error_message="Worker restarted after the training container was lost",
                 )
                 continue
-            self.monitor_container(job["id"], container)
+            with self.job_heartbeat(job["id"]):
+                self.monitor_container(job["id"], container)
 
     def generate_training_script(self, job_data: dict, job_dir: Path) -> Path:
         config = job_data["config"]

@@ -37,6 +37,8 @@ services:
       REDIS_URL: redis://redis:6379/0
       SECRET_KEY: ${SECRET_KEY:-local-development-secret-change-me}
       WORKER_TOKEN: ${WORKER_TOKEN:-local-development-worker-token}
+      JOB_HEARTBEAT_TTL_SECONDS: ${JOB_HEARTBEAT_TTL_SECONDS:-30}
+      JOB_RECONCILIATION_INTERVAL_SECONDS: ${JOB_RECONCILIATION_INTERVAL_SECONDS:-15}
       PYTHONPATH: /
     depends_on:
       postgres:
@@ -81,6 +83,8 @@ services:
       WORKER_TOKEN: ${WORKER_TOKEN:-local-development-worker-token}
       TRAINING_VOLUME_NAME: ${TRAINING_VOLUME_NAME:-nexusml_training_data}
       DOCKER_NETWORK: ${DOCKER_NETWORK:-nexusml_default}
+      JOB_HEARTBEAT_INTERVAL_SECONDS: ${JOB_HEARTBEAT_INTERVAL_SECONDS:-10}
+      JOB_HEARTBEAT_TTL_SECONDS: ${JOB_HEARTBEAT_TTL_SECONDS:-30}
     depends_on:
       backend:
         condition: service_healthy
