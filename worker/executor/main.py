@@ -20,6 +20,7 @@ class JobExecutor:
         self.redis_client = redis.Redis.from_url(
             os.getenv("REDIS_URL", "redis://redis:6379/0"),
             decode_responses=True,
+            socket_timeout=10,
         )
         self.docker_client = docker.from_env()
         self.api_url = os.getenv("API_URL", "http://backend:8000").rstrip("/")
