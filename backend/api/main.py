@@ -1,19 +1,55 @@
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy.orm import Session
 import uvicorn
 
-from backend.database import get_db, engine
+from backend.database import SessionLocal, engine, migrate_job_retry_columns
 from backend.models import Base
 from backend.api.routes import jobs, auth, experiments, metrics
 from backend.core.config import settings
+from backend.services.job_service import job_service
 
 Base.metadata.create_all(bind=engine)
+migrate_job_retry_columns()
+
+logger = logging.getLogger(__name__)
+
+
+def _reconcile_stale_jobs():
+    with SessionLocal() as db:
+        return job_service.reconcile_stale_jobs(db)
+
+
+async def _stale_job_reconciliation_loop():
+    while True:
+        await asyncio.sleep(settings.JOB_RECONCILIATION_INTERVAL_SECONDS)
+        try:
+            await asyncio.to_thread(_reconcile_stale_jobs)
+        except Exception:
+            logger.exception("Stale job reconciliation failed")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    reconciliation_task = asyncio.create_task(_stale_job_reconciliation_loop())
+    try:
+        yield
+    finally:
+        reconciliation_task.cancel()
+        try:
+            await reconciliation_task
+        except asyncio.CancelledError:
+            pass
+
 
 app = FastAPI(
     title="NexusML API",
     description="Distributed ML Training Platform",
-    version="0.1.0"
+    version="0.1.0",
+    lifespan=lifespan,
 )
 
 # CORS

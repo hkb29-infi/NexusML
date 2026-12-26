@@ -1,12 +1,19 @@
+import logging
 import time
 import redis
 from sqlalchemy.orm import Session
 from typing import List, Optional
 import uuid
+from datetime import datetime, timedelta
 
 from backend.core.config import settings
 from backend.models.job import Job
 from backend.schemas.job import JobCreate, WorkerJobUpdate
+
+
+logger = logging.getLogger(__name__)
+STALE_JOB_ERROR = "failed mid-execution: worker heartbeat expired"
+
 
 class JobService:
     def __init__(self):
@@ -21,7 +28,8 @@ class JobService:
             status="queued",
             priority=job_data.priority,
             gpu_count=job_data.gpu_count,
-            memory_gb=job_data.memory_gb
+            memory_gb=job_data.memory_gb,
+            max_retries=job_data.max_retries,
         )
         db.add(job)
         db.commit()
@@ -45,6 +53,72 @@ class JobService:
         if job_id:
             return job_id[1]
         return None
+
+    def reconcile_stale_jobs(self, db: Session) -> int:
+        """Fail running jobs without heartbeats and requeue those with retries left."""
+        now = datetime.utcnow()
+        running_job_ids = [
+            job.id
+            for job in db.query(Job)
+            .filter(Job.status == "running")
+            .all()
+        ]
+        stale_count = 0
+
+        for job_id in running_job_ids:
+            job = (
+                db.query(Job)
+                .filter(Job.id == job_id, Job.status == "running")
+                .with_for_update()
+                .first()
+            )
+            if job is None:
+                continue
+
+            heartbeat_key = f"heartbeat:{job.id}"
+            try:
+                if self.redis_client.exists(heartbeat_key):
+                    continue
+            except redis.RedisError:
+                logger.exception("Unable to check heartbeat for job %s", job.id)
+                continue
+
+            if job.started_at and job.started_at > now - timedelta(
+                seconds=settings.JOB_HEARTBEAT_TTL_SECONDS
+            ):
+                continue
+
+            job.status = "failed"
+            job.error_message = STALE_JOB_ERROR
+            job.completed_at = now
+            db.commit()
+            stale_count += 1
+            logger.warning("Job %s %s", job.id, STALE_JOB_ERROR)
+
+            if job.retry_count >= job.max_retries:
+                continue
+
+            job.retry_count += 1
+            job.status = "queued"
+            job.started_at = None
+            job.completed_at = None
+            db.commit()
+
+            try:
+                if not self.enqueue_job(db, job.id):
+                    logger.error(
+                        "Could not requeue stale job %s; it is no longer queued",
+                        job.id,
+                    )
+            except redis.RedisError:
+                db.rollback()
+                logger.exception(
+                    "Could not enqueue recovered job %s; it will be reconciled "
+                    "from PostgreSQL",
+                    job.id,
+                )
+
+        return stale_count
     
     def get_job(self, db: Session, job_id: uuid.UUID) -> Optional[Job]:
         """Get job by ID."""
