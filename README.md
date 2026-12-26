@@ -1,93 +1,164 @@
-# NexusML
+<div align="center">
+  <h1>NexusML</h1>
+  <p><strong>A local-first MLOps workspace for queuing, running, and monitoring PyTorch training jobs.</strong></p>
+  <p>FastAPI · PostgreSQL · Redis · Docker Compose · React · TypeScript · PyTorch</p>
+</div>
 
-NexusML is a local, Docker Compose-based MLOps prototype for submitting and monitoring PyTorch training jobs.
+<p align="center">
+  <img src="docs/screenshots/nexusml-dashboard.png" alt="NexusML training workspace with job configuration and execution queue" width="100%">
+</p>
 
-## Stack and capabilities
+NexusML brings job submission, isolated training, live metrics, and model artifact export into one dashboard. The current project is a **local Docker Compose prototype** with a single worker; it is not a cloud-hosted or horizontally scaled service.
 
-- FastAPI REST API with account registration, bearer-token login, job management, and metrics endpoints.
-- PostgreSQL persistence through SQLAlchemy ORM for users, jobs, metrics, and artifact metadata.
-- Redis sorted-set queue ordered by descending priority and FIFO within a priority value.
-- Worker service that runs each training run in a separate, memory-limited Docker container.
-- Named Docker volume for job workspaces, checkpoints, and trained model outputs.
-- React/TypeScript dashboard for account access, job submission/cancellation, live status, and metric history.
-- PyTorch training template supporting ResNet-18/ResNet-50 on CIFAR-10 with Adam or SGD.
+## What you can do
 
-## Requirements
+- Create an account and manage your own training jobs.
+- Configure a ResNet-18 or ResNet-50 run on CIFAR-10, with optimizer, learning rate, batch size, priority, GPU count, and memory limit.
+- Queue jobs in Redis by priority, with FIFO ordering for jobs at the same priority.
+- Run each job in its own Docker container and cancel queued or running work from the dashboard.
+- Follow train and epoch loss/accuracy metrics in the dashboard, including charts and metric history.
+- Download a job's available checkpoints and final model as a ZIP archive.
 
-- Docker Engine with Docker Compose.
-- Docker Desktop users need Linux containers enabled. The worker uses the Docker socket to launch isolated training containers.
-- GPU jobs additionally require a Docker/NVIDIA setup that supports GPU device requests. Set GPU count to `0` for CPU training.
+<p align="center">
+  <img src="docs/screenshots/nexusml-telemetry.png" alt="NexusML telemetry panel with training metrics, loss and accuracy charts, and artifact download" width="100%">
+</p>
+
+## How it works
+
+```mermaid
+flowchart LR
+    Browser["React / TypeScript dashboard"]
+    API["FastAPI REST API"]
+    DB[("PostgreSQL")]
+    Queue[("Redis sorted-set queue")]
+    Worker["Single worker"]
+    Training["Isolated PyTorch container"]
+    Volume[("training_data named volume")]
+
+    Browser <-->|"Bearer-authenticated API"| API
+    API --> DB
+    API --> Queue
+    Queue -->|"BZPOPMIN: priority, then FIFO"| Worker
+    Worker <-->|"job lifecycle"| API
+    Worker -->|"Docker socket"| Training
+    Training -->|"status and metrics"| API
+    Training <--> Volume
+    API -->|"read-only artifact ZIP"| Volume
+```
+
+The dashboard refreshes job and metric data every five seconds. The worker blocks on Redis `BZPOPMIN`, processes one job at a time, and starts a separate training container for each job. Checkpoints and final model files are kept in the shared `training_data` volume; the API mounts that volume read-only when assembling downloads.
 
 ## Run locally
+
+### Requirements
+
+- Docker Engine with Docker Compose.
+- Linux containers enabled when using Docker Desktop.
+- For GPU training, a Docker/NVIDIA setup that supports GPU device requests. Use a GPU count of `0` for CPU training.
+
+### Start the stack
+
+From the repository root:
 
 ```powershell
 docker compose up --build
 ```
 
-The default Compose values are for local development only. For deployments, provide unique values for `POSTGRES_PASSWORD`, `SECRET_KEY`, and `WORKER_TOKEN` in the environment before starting Compose. `DATABASE_URL` can also be overridden if using a different PostgreSQL connection.
+The first build downloads the service and PyTorch images. CIFAR-10 is downloaded when the first training job starts.
 
-Open:
+| Service | URL |
+| --- | --- |
+| Dashboard | <http://localhost:3000> |
+| API health | <http://localhost:8000/health> |
+| Interactive API docs | <http://localhost:8000/docs> |
 
-- Dashboard: <http://localhost:3000>
-- API docs: <http://localhost:8000/docs>
-- API health: <http://localhost:8000/health>
+Create an account in the dashboard, configure a run, and choose **Queue training job**. Select a job in the queue to monitor its status and metrics. Use **Cancel** for queued or running work. Once a job has finished, use **Download artifacts** if it produced files.
 
-Create an account in the dashboard, then submit a run. The worker consumes jobs in priority order, creates a training container, and records status and metrics through authenticated internal API endpoints. Checkpoints and final model files remain in the `training_data` Docker volume, organized under `jobs/<job-id>/`.
-
-Select a finished job in the dashboard and choose **Download artifacts** to export its available checkpoints and final model as a ZIP file. The archive contains the job's `checkpoints/` and `output/` files.
-
-## Demo captures
-
-The dashboard provides the operator-facing surface for the complete flow: authenticate, configure a PyTorch run, watch the Redis-backed execution queue, and inspect metrics returned by the FastAPI REST API.
-
-### Sign-in
-
-![NexusML sign-in screen](docs/screenshots/nexusml-login.png)
-
-### Training workspace
-
-![NexusML training workspace](docs/screenshots/nexusml-dashboard.png)
-
-The workspace includes job configuration, model and dataset selection, priority and resource controls, queue status, and a telemetry panel for metric history. The dashboard capture shows the responsive mobile layout; run the full Compose stack to populate it with live jobs and metrics.
-
-### Representative worker output
-
-When a worker starts a run, its container output includes the device, epoch progress, and checkpoint activity:
-
-```text
-[INFO] Received job: 8f3a...
-Using device: cuda
-Epoch: 1/5 | Batch: 10/782 | Loss: 1.8421 | Acc: 32.50%
-[INFO] Saved checkpoint_epoch_1.pt to /workspace/jobs/8f3a.../checkpoints/
-Epoch 1 completed: Avg Loss: 1.6248, Accuracy: 38.71%
-[INFO] Saved checkpoint_epoch_2.pt to /workspace/jobs/8f3a.../checkpoints/
-```
-
-The dashboard then retrieves the recorded `train_loss`, `train_accuracy`, `epoch_loss`, and `epoch_accuracy` series from `GET /api/jobs/{job_id}/metrics`. Checkpoint files and `final_model.pt` remain under the job's shared named-volume directory.
-
-To list the local volume:
+Stop the services with:
 
 ```powershell
-docker volume ls
+docker compose down
 ```
 
-## Job configuration
+The named data volumes are retained when the stack is stopped, so job data and database state are available the next time you start it.
 
-The API currently accepts these training settings:
+<details>
+  <summary>Sign-in screen</summary>
+  <p align="center">
+    <img src="docs/screenshots/nexusml-login.png" alt="NexusML sign-in screen in the current graphite and gold theme" width="80%">
+  </p>
+</details>
 
-- Models: `resnet18`, `resnet50`
-- Dataset: `cifar10`
-- Optimizers: `adam`, `sgd`
-- Priority: `0`–`10` (higher values are dequeued first)
-- GPU count: `0`–`8`
-- Memory: `1`–`128` GB
+## Training options
 
-## Main API endpoints
+| Setting | Supported values |
+| --- | --- |
+| Model | `resnet18`, `resnet50` |
+| Dataset | `cifar10` |
+| Optimizer | `adam`, `sgd` |
+| Epochs | `1`-`1000` |
+| Batch size | `1`-`1024` |
+| Learning rate | Greater than `0`, up to `1` |
+| Priority | `0`-`10`; higher values run first, FIFO within a priority |
+| GPU count | `0`-`8` |
+| Memory limit | `1`-`128` GB |
 
-- `POST /api/auth/register` — create an account.
-- `POST /api/auth/token` — exchange form fields `username` and `password` for a bearer token.
-- `POST /api/jobs/` and `GET /api/jobs/` — submit and list the signed-in user's jobs.
-- `DELETE /api/jobs/{job_id}` — cancel a queued or running job.
-- `GET /api/jobs/{job_id}/metrics` — retrieve metrics grouped by metric name.
+## Job artifacts
 
-Worker-only endpoints require the configured `WORKER_TOKEN` and are excluded from the public OpenAPI schema.
+The `training_data` Docker volume stores job workspaces under `jobs/<job-id>/`. A completed run can contain:
+
+```text
+jobs/<job-id>/
+├── checkpoints/
+│   └── checkpoint_epoch_<n>.pt
+└── output/
+    └── final_model.pt
+```
+
+The **Download artifacts** action returns a ZIP containing the available `checkpoints/` and `output/` files. PyTorch `.pt` files are binary data, not documents to open in a text editor. `final_model.pt` contains the model state dictionary; each checkpoint also contains the epoch, optimizer state, and loss. For example, inspect a final model file with PyTorch:
+
+```python
+import torch
+
+state_dict = torch.load(
+    "output/final_model.pt",
+    map_location="cpu",
+    weights_only=True,
+)
+print(list(state_dict))
+```
+
+Load the state dictionary into the same model architecture to use it for inference. Keep model files from trusted sources and use `weights_only=True` when loading state dictionaries.
+
+## API overview
+
+User endpoints require a bearer token obtained from the login endpoint. Worker-only endpoints use the configured `WORKER_TOKEN` and are excluded from the public OpenAPI schema.
+
+| Method | Endpoint | Purpose |
+| --- | --- | --- |
+| `POST` | `/api/auth/register` | Create an account |
+| `POST` | `/api/auth/token` | Exchange `username` and `password` for a token |
+| `POST` | `/api/jobs/` | Submit a training job |
+| `GET` | `/api/jobs/` | List the signed-in user's jobs |
+| `GET` | `/api/jobs/{job_id}` | Get job details |
+| `DELETE` | `/api/jobs/{job_id}` | Cancel a queued or running job |
+| `GET` | `/api/jobs/{job_id}/metrics` | Get metrics grouped by metric name |
+| `GET` | `/api/jobs/{job_id}/artifacts` | Download available job artifacts as a ZIP |
+
+## Project layout
+
+```text
+backend/                   FastAPI routes, persistence, queue services, and tests
+frontend/                  React + TypeScript dashboard
+worker/executor/           Redis consumer and Docker job orchestration
+worker/templates/          PyTorch training script template
+docker/                    Service Dockerfiles
+docs/screenshots/          README UI screenshots
+docker-compose.yml         Local development stack and named volumes
+```
+
+## Local development and security
+
+Compose includes development defaults for `POSTGRES_PASSWORD`, `SECRET_KEY`, and `WORKER_TOKEN`. **Do not use those defaults in a shared or production environment.** Set unique values in your environment or a local `.env` file before starting the stack, and do not commit secrets.
+
+The worker receives access to the Docker socket so it can create and manage per-job containers. This grants substantial control over the Docker host, so run this prototype only in an environment you trust. The current Compose configuration is intended for local development, not direct internet exposure.
