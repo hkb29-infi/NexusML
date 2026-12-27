@@ -12,29 +12,26 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
-# Python and Node versions match the images in docker/.
+# The Python jobs run in the same base images as docker/, because GitHub's
+# runners no longer provide Python 3.9. Node also matches docker/.
 jobs:
   backend:
     name: Backend tests
     runs-on: ubuntu-latest
+    container: python:3.9-slim
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.9"
       - run: pip install -r backend/requirements.txt pytest
       - run: pytest backend/tests
 
   worker:
     name: Worker tests
     runs-on: ubuntu-latest
+    container: python:3.11-slim
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.11"
       # Keep in step with the packages in docker/worker.Dockerfile.
       - run: pip install docker redis requests pytest
       - run: pytest worker/tests
