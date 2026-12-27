@@ -17,6 +17,10 @@ class Job(Base):
     config = Column(JSON, nullable=False)
     retry_count = Column(Integer, nullable=False, default=0, server_default="0")
     max_retries = Column(Integer, nullable=False, default=3, server_default="3")
+    # Increases every time a worker claims the job, so that updates from a
+    # worker that has lost the job can be told apart and rejected.
+    attempt_id = Column(Integer, nullable=False, default=0, server_default="0")
+    worker_id = Column(String(255), nullable=True)
     
     created_at = Column(DateTime, default=datetime.utcnow)
     started_at = Column(DateTime, nullable=True)

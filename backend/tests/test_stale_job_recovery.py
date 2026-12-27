@@ -54,6 +54,7 @@ def make_running_job(*, retry_count=0, max_retries=3, started_at=None):
     return SimpleNamespace(
         id=uuid.uuid4(),
         status="running",
+        attempt_id=2,
         priority=4,
         retry_count=retry_count,
         max_retries=max_retries,
@@ -71,7 +72,7 @@ class StaleJobRecoveryTests(unittest.TestCase):
 
     def test_running_job_with_heartbeat_is_left_untouched(self):
         job = make_running_job()
-        service = self.make_service({f"heartbeat:{job.id}"})
+        service = self.make_service({f"heartbeat:{job.id}:2"})
 
         stale_count = service.reconcile_stale_jobs(FakeSession([job]))
 
@@ -80,6 +81,13 @@ class StaleJobRecoveryTests(unittest.TestCase):
         self.assertEqual(job.retry_count, 0)
         self.assertIsNone(job.error_message)
         self.assertEqual(service.redis_client.entries, {})
+
+    def test_heartbeat_from_an_older_attempt_does_not_keep_job_alive(self):
+        job = make_running_job()
+        service = self.make_service({f"heartbeat:{job.id}:1"})
+
+        self.assertEqual(service.reconcile_stale_jobs(FakeSession([job])), 1)
+        self.assertEqual(job.status, "queued")
 
     def test_missing_heartbeat_marks_and_requeues_job_with_retries_left(self):
         job = make_running_job()
