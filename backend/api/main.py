@@ -6,12 +6,18 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 import uvicorn
 
-from backend.database import SessionLocal, engine, migrate_job_retry_columns
+from backend.database import (
+    SessionLocal,
+    engine,
+    migrate_fleet_columns,
+    migrate_job_retry_columns,
+)
 from backend.models import Base
 from backend.api.routes import jobs, auth, experiments, fleet, metrics
 from backend.core.config import settings
 from backend.services.job_service import job_service
 
+migrate_fleet_columns()
 Base.metadata.create_all(bind=engine)
 migrate_job_retry_columns()
 

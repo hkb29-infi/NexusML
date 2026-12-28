@@ -17,6 +17,17 @@ def get_db():
         db.close()
 
 
+def migrate_fleet_columns():
+    """Upgrade a fleet table made by an earlier version; create_all() adds new ones."""
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "ALTER TABLE IF EXISTS nodes "
+                "ADD COLUMN IF NOT EXISTS last_problem_at TIMESTAMP"
+            )
+        )
+
+
 def migrate_job_retry_columns():
     with engine.begin() as connection:
         connection.execute(

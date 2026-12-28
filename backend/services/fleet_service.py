@@ -18,6 +18,15 @@ CRITICAL_XIDS = {
 }
 WARNING_XIDS = {"63"}  # memory remapped, reset due
 
+ACCEPTING_STATES = {"healthy", "degraded"}
+DEGRADED_RECOVERY = timedelta(minutes=10)
+# How long reports must stay clean before an operator can return a node.
+RETURN_CLEAN_PERIOD = timedelta(minutes=1)
+
+
+class FleetActionError(Exception):
+    """The node cannot do what was asked in its current condition."""
+
 
 def xid_severity(code: str) -> str:
     if code in CRITICAL_XIDS:
@@ -32,7 +41,7 @@ class FleetService:
         """Store what an agent sees on its node, in one transaction."""
         now = datetime.utcnow()
         # The lock keeps two reports for one node from storing the same event twice.
-        node = db.query(Node).filter(Node.id == node_id).with_for_update().first()
+        node = self._lock_node(db, node_id)
         is_new = node is None
         if is_new:
             node = Node(id=node_id, state="healthy", state_changed_at=now)
@@ -46,13 +55,50 @@ class FleetService:
 
         if is_new:
             self._add_event(db, node_id, "node_joined", "info", report.source, now)
-        self._update_gpus(db, node_id, report, now)
-        self._store_faults(db, node_id, report)
+        self._update_gpus(db, node, report, now)
+        # The fault rules look GPUs up, so new ones have to be written first.
+        db.flush()
+        self._store_faults(db, node, report, now)
+        self._recover_if_clean(db, node, now)
+        db.commit()
+        return node
+
+    def cordon(self, db: Session, node_id: str) -> Optional[Node]:
+        """Stop new jobs on a node and leave running ones alone."""
+        node = self._lock_node(db, node_id)
+        if node is None:
+            return None
+        if node.state not in ACCEPTING_STATES:
+            raise FleetActionError(f"{node_id} is already {node.state}")
+        self._set_state(
+            db, node, "cordoned", "Cordoned by an operator", "operator", datetime.utcnow()
+        )
+        db.commit()
+        return node
+
+    def return_to_service(self, db: Session, node_id: str) -> Optional[Node]:
+        """Let a node take jobs again, once its reports have been clean for a while."""
+        node = self._lock_node(db, node_id)
+        if node is None:
+            return None
+        now = datetime.utcnow()
+        if node.state not in {"cordoned", "quarantined"}:
+            raise FleetActionError(f"{node_id} is {node.state}, so there is nothing to return")
+        if not self._is_online(node, now):
+            raise FleetActionError(f"{node_id} is offline")
+        if self._has_missing_gpu(db, node_id):
+            raise FleetActionError(f"{node_id} still has a missing GPU")
+        if node.last_problem_at and node.last_seen_at - node.last_problem_at < RETURN_CLEAN_PERIOD:
+            raise FleetActionError(
+                f"{node_id} had a problem less than a minute ago. Try again shortly."
+            )
+        self._set_state(db, node, "healthy", None, "operator", now)
+        self._clear_gpu_health(db, node_id)
         db.commit()
         return node
 
     def list_nodes(self, db: Session) -> List[NodeResponse]:
-        online_after = datetime.utcnow() - timedelta(seconds=settings.FLEET_NODE_TIMEOUT_SECONDS)
+        now = datetime.utcnow()
         nodes = db.query(Node).options(selectinload(Node.gpus)).order_by(Node.id).all()
         return [
             NodeResponse(
@@ -60,7 +106,7 @@ class FleetService:
                 state=node.state,
                 state_reason=node.state_reason,
                 state_changed_at=node.state_changed_at,
-                online=node.last_seen_at > online_after,
+                online=self._is_online(node, now),
                 job_slots=node.job_slots,
                 memory_gb=node.memory_gb,
                 labels=node.labels,
@@ -78,7 +124,68 @@ class FleetService:
             .all()
         )
 
-    def _update_gpus(self, db: Session, node_id: str, report: NodeReport, now: datetime) -> None:
+    @staticmethod
+    def _lock_node(db: Session, node_id: str) -> Optional[Node]:
+        return (
+            db.query(Node)
+            .filter(Node.id == node_id)
+            .populate_existing()
+            .with_for_update()
+            .first()
+        )
+
+    @staticmethod
+    def _is_online(node: Node, now: datetime) -> bool:
+        return now - node.last_seen_at < timedelta(seconds=settings.FLEET_NODE_TIMEOUT_SECONDS)
+
+    @staticmethod
+    def _has_missing_gpu(db: Session, node_id: str) -> bool:
+        return (
+            db.query(Gpu.id).filter(Gpu.node_id == node_id, Gpu.health == "missing").first()
+            is not None
+        )
+
+    @staticmethod
+    def _clear_gpu_health(db: Session, node_id: str) -> None:
+        for gpu in db.query(Gpu).filter(Gpu.node_id == node_id, Gpu.health != "missing"):
+            gpu.health = "ok"
+
+    def _set_state(
+        self,
+        db: Session,
+        node: Node,
+        state: str,
+        reason: Optional[str],
+        source: str,
+        now: datetime,
+    ) -> None:
+        details = {"from": node.state, "to": state, "reason": reason}
+        node.state = state
+        node.state_reason = reason
+        node.state_changed_at = now
+        self._add_event(db, node.id, "state_changed", "info", source, now, details=details)
+
+    def _apply_problem(
+        self, db: Session, node: Node, severity: str, reason: str, source: str, now: datetime
+    ) -> None:
+        """Move a node to the state that a new fault calls for."""
+        node.last_problem_at = now
+        if severity == "critical" and node.state in ACCEPTING_STATES:
+            self._set_state(db, node, "cordoned", reason, source, now)
+        elif severity == "critical":
+            # Already out of service, but the fault matters more than why it was.
+            node.state_reason = reason
+        elif node.state == "healthy":
+            self._set_state(db, node, "degraded", reason, source, now)
+
+    def _recover_if_clean(self, db: Session, node: Node, now: datetime) -> None:
+        if node.state != "degraded" or now - node.last_problem_at < DEGRADED_RECOVERY:
+            return
+        self._set_state(db, node, "healthy", None, "api", now)
+        self._clear_gpu_health(db, node.id)
+
+    def _update_gpus(self, db: Session, node: Node, report: NodeReport, now: datetime) -> None:
+        node_id = node.id
         reported_ids = [gpu.id for gpu in report.gpus]
         known = {
             gpu.id: gpu
@@ -92,7 +199,8 @@ class FleetService:
                 gpu = Gpu(id=reported.id, health="ok")
                 db.add(gpu)
             elif gpu.health == "missing":
-                gpu.health = "ok"
+                # Not trusted again until the node recovers or an operator returns it.
+                gpu.health = "warning"
                 self._add_event(
                     db, node_id, "gpu_returned", "info", report.source, now, reported.id
                 )
@@ -110,8 +218,13 @@ class FleetService:
                 self._add_event(
                     db, node_id, "gpu_missing", "warning", report.source, now, gpu.id
                 )
+            # Applied on every report, so a node cannot recover while a GPU is missing.
+            self._apply_problem(
+                db, node, "warning", f"GPU {gpu.index} is missing", report.source, now
+            )
 
-    def _store_faults(self, db: Session, node_id: str, report: NodeReport) -> None:
+    def _store_faults(self, db: Session, node: Node, report: NodeReport, now: datetime) -> None:
+        node_id = node.id
         # A dict drops repeats inside this report; the query drops earlier ones.
         faults = {fault.dedupe_key: fault for fault in report.events}
         if not faults:
@@ -123,20 +236,37 @@ class FleetService:
             )
         }
         for key, fault in faults.items():
-            if key not in stored:
-                db.add(
-                    FleetEvent(
-                        node_id=node_id,
-                        gpu_id=fault.gpu_id,
-                        kind=fault.kind,
-                        code=fault.code,
-                        severity=xid_severity(fault.code),
-                        source=report.source,
-                        occurred_at=fault.occurred_at,
-                        details=fault.details,
-                        dedupe_key=key,
-                    )
+            if key in stored:
+                continue
+            severity = xid_severity(fault.code)
+            db.add(
+                FleetEvent(
+                    node_id=node_id,
+                    gpu_id=fault.gpu_id,
+                    kind=fault.kind,
+                    code=fault.code,
+                    severity=severity,
+                    source=report.source,
+                    occurred_at=fault.occurred_at,
+                    details=fault.details,
+                    dedupe_key=key,
                 )
+            )
+            if severity == "info":
+                continue
+            gpu = (
+                db.query(Gpu).filter(Gpu.id == fault.gpu_id, Gpu.node_id == node_id).first()
+                if fault.gpu_id
+                else None
+            )
+            reason = f"Xid {fault.code}"
+            if gpu is not None:
+                reason += f" on GPU {gpu.index}"
+                if severity == "critical" and gpu.health != "missing":
+                    gpu.health = "failed"
+                elif gpu.health == "ok":
+                    gpu.health = "warning"
+            self._apply_problem(db, node, severity, reason, report.source, now)
 
     @staticmethod
     def _add_event(
@@ -147,6 +277,7 @@ class FleetService:
         source: str,
         occurred_at: datetime,
         gpu_id: Optional[str] = None,
+        details: Optional[dict] = None,
     ) -> None:
         db.add(
             FleetEvent(
@@ -156,7 +287,7 @@ class FleetService:
                 severity=severity,
                 source=source,
                 occurred_at=occurred_at,
-                details={},
+                details=details or {},
             )
         )
 

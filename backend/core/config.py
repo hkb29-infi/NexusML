@@ -12,6 +12,8 @@ class Settings(BaseSettings):
     JOB_HEARTBEAT_TTL_SECONDS: int = Field(default=30, ge=1)
     JOB_RECONCILIATION_INTERVAL_SECONDS: int = Field(default=15, ge=1)
     FLEET_NODE_TIMEOUT_SECONDS: int = Field(default=30, ge=1)
+    # There is no admin role, so this lets every signed-in user change nodes.
+    FLEET_ACTIONS_ENABLED: bool = False
 
     class Config:
         env_file = ".env"

@@ -139,7 +139,11 @@ td { color: #d1cec6; font-family: "DM Mono", monospace; }
 .gpu-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; margin: 0; padding: 0; list-style: none; }
 .gpu-tiles.stale { opacity: .5; }
 .gpu-tile { display: grid; gap: 6px; padding: 11px 13px; border: 1px solid var(--line); border-left: 3px solid #78bb91; border-radius: 9px; background: #ffffff06; }
-.gpu-tile.gpu-missing { border-left-color: #e08189; }
+.gpu-tile.gpu-warning { border-left-color: #d3a552; }
+.gpu-tile.gpu-missing, .gpu-tile.gpu-failed { border-left-color: #e08189; }
+.node-action { justify-self: start; padding: 6px 10px; color: var(--accent); border: 1px solid var(--line); border-radius: 7px; background: #ffffff08; font-size: 11px; font-weight: 600; }
+.node-action:hover:not(:disabled) { background: #d5ad7014; }
+.node-action:disabled { opacity: .55; cursor: wait; }
 .gpu-tile span, .gpu-tile small { color: var(--muted); font-size: 11px; }
 .gpu-tile strong { font: 600 16px "DM Mono", monospace; }
 .severity-warning { color: #e6c27e; }

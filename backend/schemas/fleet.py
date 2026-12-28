@@ -50,6 +50,14 @@ class NodeReportResponse(BaseModel):
     state: str
 
 
+class FleetSettingsResponse(BaseModel):
+    actions_enabled: bool
+
+
+class NodeStateResponse(NodeReportResponse):
+    state_reason: Optional[str] = None
+
+
 class GpuResponse(BaseModel):
     id: str
     index: int
