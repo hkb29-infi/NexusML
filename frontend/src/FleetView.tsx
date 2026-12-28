@@ -28,30 +28,44 @@ type FleetEvent = {
   code: string | null;
   severity: string;
   occurred_at: string;
+  details: Record<string, unknown>;
 };
-type Fleet = { nodes: Node[]; events: FleetEvent[] };
+type Fleet = { nodes: Node[]; events: FleetEvent[]; actionsEnabled: boolean };
 
 const EVENT_LABELS: Record<string, string> = {
   node_joined: "Node joined the fleet",
   gpu_missing: "GPU stopped responding",
   gpu_returned: "GPU is back",
+  gpu_removed: "GPU removed by an operator",
 };
+
+function describeEvent(event: FleetEvent) {
+  if (event.kind === "xid") return `Xid ${event.code} (${event.severity})`;
+  if (event.kind === "state_changed") {
+    const { from, to, reason } = event.details;
+    return `${from} → ${to}${reason ? `: ${reason}` : ""}`;
+  }
+  return EVENT_LABELS[event.kind] ?? event.kind;
+}
 
 // The API sends UTC times without a time zone.
 const localTime = (value: string) => new Date(`${value}Z`).toLocaleString();
 
 function FleetView({ token, onError }: { token: string; onError: (reason: unknown) => void }) {
   const [fleet, setFleet] = useState<Fleet | null>(null);
+  const [changes, setChanges] = useState(0);
+  const [busyNodeId, setBusyNodeId] = useState("");
 
   useEffect(() => {
     let active = true;
     const refresh = async () => {
       try {
-        const [nodes, events] = await Promise.all([
+        const [nodes, events, settings] = await Promise.all([
           api<Node[]>("/api/fleet/nodes", token),
           api<FleetEvent[]>("/api/fleet/events", token),
+          api<{ actions_enabled: boolean }>("/api/fleet/settings", token),
         ]);
-        if (active) setFleet({ nodes, events });
+        if (active) setFleet({ nodes, events, actionsEnabled: settings.actions_enabled });
       } catch (reason) {
         if (active) onError(reason);
       }
@@ -62,7 +76,19 @@ function FleetView({ token, onError }: { token: string; onError: (reason: unknow
       active = false;
       window.clearInterval(timer);
     };
-  }, [token]);
+  }, [token, changes]);
+
+  async function changeNode(node: Node, method: "POST" | "DELETE", path: string) {
+    setBusyNodeId(node.id);
+    try {
+      await api(`/api/fleet/nodes/${encodeURIComponent(node.id)}/${path}`, token, { method });
+      setChanges((count) => count + 1);
+    } catch (reason) {
+      onError(reason);
+    } finally {
+      setBusyNodeId("");
+    }
+  }
 
   const nodes = fleet?.nodes ?? [];
   const events = fleet?.events ?? [];
@@ -87,7 +113,14 @@ function FleetView({ token, onError }: { token: string; onError: (reason: unknow
               <h3>No nodes yet</h3>
               <p>Start three simulated nodes with <code>docker compose --profile fleet up</code>.</p>
             </div>
-          ) : nodes.map((node) => <NodeRow key={node.id} node={node} />)}
+          ) : nodes.map((node) => (
+            <NodeRow
+              key={node.id}
+              node={node}
+              busy={busyNodeId === node.id}
+              onChange={fleet.actionsEnabled ? (method, path) => void changeNode(node, method, path) : undefined}
+            />
+          ))}
         </section>
 
         {events.length > 0 && (
@@ -98,7 +131,7 @@ function FleetView({ token, onError }: { token: string; onError: (reason: unknow
                 <tr key={event.id}>
                   <td>{localTime(event.occurred_at)}</td>
                   <td>{event.node_id}</td>
-                  <td className={`severity-${event.severity}`}>{event.kind === "xid" ? `Xid ${event.code} (${event.severity})` : EVENT_LABELS[event.kind] ?? event.kind}</td>
+                  <td className={`severity-${event.severity}`}>{describeEvent(event)}</td>
                   <td>{event.gpu_id ?? "—"}</td>
                 </tr>
               ))}
@@ -110,7 +143,13 @@ function FleetView({ token, onError }: { token: string; onError: (reason: unknow
   );
 }
 
-function NodeRow({ node }: { node: Node }) {
+function NodeRow({ node, busy, onChange }: {
+  node: Node;
+  busy: boolean;
+  onChange?: (method: "POST" | "DELETE", path: string) => void;
+}) {
+  const acceptingJobs = ["healthy", "degraded"].includes(node.state);
+  const canReturn = ["cordoned", "quarantined"].includes(node.state);
   return (
     <article className="node-row">
       <div className="node-info">
@@ -123,21 +162,31 @@ function NodeRow({ node }: { node: Node }) {
         </div>
         {!node.online && <small>Last seen {localTime(node.last_seen_at)}</small>}
         {node.state_reason && <small>{node.state_reason}</small>}
+        {onChange && acceptingJobs && <button className="node-action" disabled={busy} onClick={() => onChange("POST", "cordon")}>Cordon</button>}
+        {onChange && canReturn && <button className="node-action" disabled={busy} onClick={() => onChange("POST", "return")}>Return to service</button>}
       </div>
       <ul className={`gpu-tiles ${node.online ? "" : "stale"}`} aria-label={`GPUs on ${node.id}`}>
-        {node.gpus.map((gpu) => <GpuTile key={gpu.id} gpu={gpu} />)}
+        {node.gpus.map((gpu) => (
+          <GpuTile
+            key={gpu.id}
+            gpu={gpu}
+            busy={busy}
+            onRemove={onChange && (() => onChange("DELETE", `gpus/${encodeURIComponent(gpu.id)}`))}
+          />
+        ))}
       </ul>
     </article>
   );
 }
 
-function GpuTile({ gpu }: { gpu: Gpu }) {
+function GpuTile({ gpu, busy, onRemove }: { gpu: Gpu; busy: boolean; onRemove?: () => void }) {
   const { temperature_c: temperature, corrected_memory_errors: memoryErrors } = gpu.last_metrics;
   return (
     <li className={`gpu-tile gpu-${gpu.health}`} title={gpu.id}>
       <span>GPU {gpu.index}</span>
       <strong>{temperature === undefined ? "—" : `${temperature.toFixed(0)} °C`}</strong>
       <small>{gpu.health === "ok" && memoryErrors !== undefined ? `${memoryErrors} memory errors` : gpu.health}</small>
+      {onRemove && gpu.health === "missing" && <button className="node-action" disabled={busy} onClick={onRemove}>Remove</button>}
     </li>
   );
 }

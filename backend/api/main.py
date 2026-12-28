@@ -9,6 +9,7 @@ import uvicorn
 from backend.database import (
     SessionLocal,
     engine,
+    migrate_fleet_columns,
     migrate_job_ownership_columns,
     migrate_job_retry_columns,
 )
@@ -17,6 +18,7 @@ from backend.api.routes import jobs, auth, experiments, fleet, metrics
 from backend.core.config import settings
 from backend.services.job_service import job_service
 
+migrate_fleet_columns()
 Base.metadata.create_all(bind=engine)
 migrate_job_retry_columns()
 migrate_job_ownership_columns()

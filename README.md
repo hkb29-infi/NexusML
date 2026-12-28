@@ -108,7 +108,14 @@ Add three simulated nodes with four GPUs each, then open the **Fleet** tab:
 docker compose --profile fleet up --build
 ```
 
-A small agent on each node reports its GPUs to the API every 10 seconds. A node that has not reported for 30 seconds shows as offline; try it with `docker compose stop agent-node-2`. The fleet is view-only for now: jobs are not yet placed on these nodes, and the GPU readings are made up.
+A small agent on each node reports its GPUs to the API every 10 seconds. A node that has not reported for 30 seconds shows as offline; try it with `docker compose stop agent-node-2`. Jobs are not yet placed on these nodes, and the GPU readings are made up.
+
+A node's state follows its faults:
+
+- **Degraded:** a warning, such as a missing GPU. The node recovers by itself after 10 minutes of reports without problems. Time spent offline does not count.
+- **Cordoned:** a critical fault, such as Xid 79 (GPU fell off the bus), or an operator's choice. It stays cordoned until someone returns it to service.
+
+Set `FLEET_ACTIONS_ENABLED=true` to show the **Cordon** and **Return to service** buttons. If a GPU was replaced, press **Remove** on the missing one first, or its node stays out of service. There is no admin role yet, so this gives them to every signed-in user.
 
 <details>
   <summary>Sign-in screen</summary>
@@ -141,6 +148,7 @@ Heartbeat and reconciliation timings can be overridden through the environment v
 | `JOB_RECONCILIATION_INTERVAL_SECONDS` | `15` | API stale-job scan |
 | `AGENT_REPORT_INTERVAL_SECONDS` | `10` | Node agent reports |
 | `FLEET_NODE_TIMEOUT_SECONDS` | `30` | Silence before a node shows as offline |
+| `FLEET_ACTIONS_ENABLED` | `false` | Buttons that change a node's state |
 
 Keep the heartbeat TTL greater than the refresh interval, and the node timeout greater than the report interval.
 
@@ -187,6 +195,10 @@ User endpoints require a bearer token obtained from the login endpoint. Worker-o
 | `GET` | `/api/jobs/{job_id}/artifacts` | Download available job artifacts as a ZIP |
 | `GET` | `/api/fleet/nodes` | List every node with its GPUs |
 | `GET` | `/api/fleet/events` | List recent faults and fleet changes |
+| `GET` | `/api/fleet/settings` | Whether fleet actions are turned on |
+| `POST` | `/api/fleet/nodes/{node_id}/cordon` | Stop new jobs on a node |
+| `POST` | `/api/fleet/nodes/{node_id}/return` | Return a node to service |
+| `DELETE` | `/api/fleet/nodes/{node_id}/gpus/{gpu_id}` | Forget a missing GPU |
 
 ## Project layout
 

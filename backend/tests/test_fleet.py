@@ -1,5 +1,6 @@
 import unittest
 from datetime import datetime, timedelta
+from unittest.mock import patch
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -110,9 +111,9 @@ class FleetTests(unittest.TestCase):
         self.report()
 
         [node] = self.nodes()
-        self.assertEqual([item["health"] for item in node["gpus"]], ["ok", "ok"])
+        self.assertEqual([item["health"] for item in node["gpus"]], ["ok", "warning"])
         self.assertEqual(
-            [event["kind"] for event in self.events()],
+            [event["kind"] for event in self.events() if event["kind"] != "state_changed"],
             ["gpu_returned", "gpu_missing", "node_joined"],
         )
 
@@ -134,6 +135,172 @@ class FleetTests(unittest.TestCase):
             if event["kind"] == "xid"
         }
         self.assertEqual(severities, {"79": "critical", "63": "warning", "13": "info"})
+
+    def node(self):
+        [node] = self.nodes()
+        return node
+
+    def let_time_pass(self, **duration):
+        """Pretend the node has reported without problems for this much longer."""
+        node = self.db.get(Node, "node-1")
+        node.clean_since -= timedelta(**duration)
+        self.db.commit()
+
+    def go_silent(self, **duration):
+        """Pretend this long has gone by since the node's last report."""
+        node = self.db.get(Node, "node-1")
+        node.clean_since -= timedelta(**duration)
+        node.last_seen_at -= timedelta(**duration)
+        self.db.commit()
+
+    def act(self, action, enabled=True, node_id="node-1"):
+        with patch.object(settings, "FLEET_ACTIONS_ENABLED", enabled):
+            return action(node_id, self.db, None)
+
+    def assert_refused(self, status_code, action, **options):
+        with self.assertRaises(HTTPException) as raised:
+            self.act(action, **options)
+        self.assertEqual(raised.exception.status_code, status_code)
+
+    def test_critical_fault_cordons_the_node_until_an_operator_returns_it(self):
+        response = self.report(events=[fault("79")])
+
+        self.assertEqual(response.state, "cordoned")
+        self.assertEqual(self.node()["state_reason"], "Xid 79 on GPU 0")
+        self.assertEqual(self.node()["gpus"][0]["health"], "failed")
+
+        self.let_time_pass(days=1)
+        self.report(events=[fault("79")])
+        self.assertEqual(self.node()["state"], "cordoned")
+
+        self.act(fleet.return_node)
+        self.assertEqual(self.node()["state"], "healthy")
+        self.assertIsNone(self.node()["state_reason"])
+        self.assertEqual(self.node()["gpus"][0]["health"], "ok")
+
+        # The agent may send the old fault again; it must not count twice.
+        self.assertEqual(self.report(events=[fault("79")]).state, "healthy")
+
+    def test_warning_degrades_the_node_until_it_has_been_clean_for_a_while(self):
+        self.assertEqual(self.report(events=[fault("63")]).state, "degraded")
+        self.assertEqual(self.node()["gpus"][0]["health"], "warning")
+
+        self.let_time_pass(minutes=9)
+        self.assertEqual(self.report().state, "degraded")
+
+        self.let_time_pass(minutes=1)
+        self.assertEqual(self.report().state, "healthy")
+        self.assertEqual(self.node()["gpus"][0]["health"], "ok")
+
+    def test_critical_fault_cordons_a_degraded_node(self):
+        self.report(events=[fault("63", key="a")])
+
+        self.assertEqual(self.report(events=[fault("48", key="b")]).state, "cordoned")
+
+    def test_application_fault_leaves_the_node_healthy(self):
+        self.assertEqual(self.report(events=[fault("13")]).state, "healthy")
+        self.assertEqual(self.node()["gpus"][0]["health"], "ok")
+
+    def test_node_cannot_recover_while_a_gpu_is_missing(self):
+        self.report()
+        self.assertEqual(self.report(gpus=[gpu(0)]).state, "degraded")
+
+        self.let_time_pass(hours=1)
+        self.assertEqual(self.report(gpus=[gpu(0)]).state, "degraded")
+
+        self.report()
+        self.let_time_pass(minutes=10)
+        self.assertEqual(self.report().state, "healthy")
+
+    def test_operator_can_cordon_and_return_a_healthy_node(self):
+        self.report()
+
+        self.assertEqual(self.act(fleet.cordon_node).state, "cordoned")
+        self.assertEqual(self.report().state, "cordoned")
+        self.assert_refused(409, fleet.cordon_node)
+        self.assertEqual(self.act(fleet.return_node).state, "healthy")
+        self.assert_refused(409, fleet.return_node)
+
+    def test_critical_fault_on_a_cordoned_node_replaces_the_reason(self):
+        self.report()
+        self.act(fleet.cordon_node)
+
+        self.report(events=[fault("79")])
+
+        self.assertEqual(self.node()["state_reason"], "Xid 79 on GPU 0")
+        self.assert_refused(409, fleet.return_node)
+
+    def test_node_is_only_returned_when_it_reports_cleanly(self):
+        self.report(events=[fault("79")])
+        self.assert_refused(409, fleet.return_node)
+
+        self.go_silent(minutes=5)
+        self.assert_refused(409, fleet.return_node)
+
+        self.report(gpus=[gpu(0)])
+        self.let_time_pass(minutes=5)
+        self.assert_refused(409, fleet.return_node)
+
+    def test_time_offline_does_not_count_as_time_without_problems(self):
+        self.report(events=[fault("63", key="a")])
+        self.go_silent(hours=1)
+        self.assertEqual(self.report().state, "degraded")
+
+        self.report(events=[fault("79", key="b")])
+        self.go_silent(hours=1)
+        self.report()
+        self.assert_refused(409, fleet.return_node)
+        self.let_time_pass(minutes=1)
+        self.assertEqual(self.act(fleet.return_node).state, "healthy")
+
+    def remove_gpu(self, gpu_id):
+        return lambda node_id, db, user: fleet.remove_gpu(node_id, gpu_id, db, user)
+
+    def test_node_returns_after_a_failed_gpu_is_replaced(self):
+        self.report(events=[fault("79")])
+        replaced = [{**gpu(0), "id": "GPU-NEW"}, gpu(1)]
+        self.report(gpus=replaced)
+        self.let_time_pass(minutes=5)
+        self.assert_refused(409, fleet.return_node)
+
+        self.act(self.remove_gpu("GPU-0"))
+        self.report(gpus=replaced)
+
+        self.assertEqual(self.act(fleet.return_node).state, "healthy")
+        self.assertEqual([item["id"] for item in self.node()["gpus"]], ["GPU-NEW", "GPU-1"])
+        self.assertIn("gpu_removed", [event["kind"] for event in self.events()])
+
+    def test_degraded_node_recovers_after_a_missing_gpu_is_removed(self):
+        self.report()
+        self.report(gpus=[gpu(0)])
+        self.act(self.remove_gpu("GPU-1"))
+
+        self.let_time_pass(minutes=10)
+        self.assertEqual(self.report(gpus=[gpu(0)]).state, "healthy")
+
+    def test_only_a_missing_gpu_can_be_removed(self):
+        self.report()
+
+        self.assert_refused(409, self.remove_gpu("GPU-0"))
+        self.assert_refused(404, self.remove_gpu("GPU-9"))
+        self.assert_refused(403, self.remove_gpu("GPU-0"), enabled=False)
+
+    def test_state_changes_are_recorded(self):
+        self.report(events=[fault("79")])
+
+        [change] = [event for event in self.events() if event["kind"] == "state_changed"]
+        self.assertEqual(
+            change["details"],
+            {"from": "healthy", "to": "cordoned", "reason": "Xid 79 on GPU 0"},
+        )
+
+    def test_actions_are_refused_when_turned_off_or_the_node_is_unknown(self):
+        self.report()
+
+        for action in (fleet.cordon_node, fleet.return_node):
+            self.assert_refused(403, action, enabled=False)
+            self.assert_refused(404, action, node_id="node-9")
+        self.assertEqual(self.node()["state"], "healthy")
 
     def test_fault_time_is_stored_in_utc(self):
         self.report(events=[fault(occurred_at="2026-12-27T07:00:00-05:00")])

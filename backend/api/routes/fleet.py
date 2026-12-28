@@ -9,11 +9,13 @@ from backend.database import get_db
 from backend.models.user import User
 from backend.schemas.fleet import (
     FleetEventResponse,
+    FleetSettingsResponse,
     NodeReport,
     NodeReportResponse,
     NodeResponse,
+    NodeStateResponse,
 )
-from backend.services.fleet_service import fleet_service
+from backend.services.fleet_service import FleetActionError, fleet_service
 
 router = APIRouter()
 
@@ -35,6 +37,57 @@ def list_events(
 ):
     """List recent faults and fleet changes, newest first."""
     return fleet_service.list_events(db, limit)
+
+
+@router.get("/settings", response_model=FleetSettingsResponse)
+def get_settings(current_user: User = Depends(get_current_user)):
+    return FleetSettingsResponse(actions_enabled=settings.FLEET_ACTIONS_ENABLED)
+
+
+def change_node(action, db: Session, *ids: str) -> NodeStateResponse:
+    if not settings.FLEET_ACTIONS_ENABLED:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Fleet actions are turned off on this server",
+        )
+    try:
+        node = action(db, *ids)
+    except FleetActionError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    if node is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+    return NodeStateResponse(node_id=node.id, state=node.state, state_reason=node.state_reason)
+
+
+@router.post("/nodes/{node_id}/cordon", response_model=NodeStateResponse)
+def cordon_node(
+    node_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Stop new jobs on a node."""
+    return change_node(fleet_service.cordon, db, node_id)
+
+
+@router.post("/nodes/{node_id}/return", response_model=NodeStateResponse)
+def return_node(
+    node_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return a cordoned or quarantined node to service."""
+    return change_node(fleet_service.return_to_service, db, node_id)
+
+
+@router.delete("/nodes/{node_id}/gpus/{gpu_id}", response_model=NodeStateResponse)
+def remove_gpu(
+    node_id: str,
+    gpu_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Forget a missing GPU, for example after it was replaced."""
+    return change_node(fleet_service.remove_gpu, db, node_id, gpu_id)
 
 
 @router.post(
