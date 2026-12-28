@@ -117,10 +117,12 @@ class JobExecutor:
                 started_at=datetime.utcnow().isoformat(),
                 error_message=None,
             )
+            # Only the worker that claimed the job may replace its container.
+            self.remove_old_container(job_id)
             container = self.docker_client.containers.run(
                 self.training_image,
                 command=["python", f"/workspace/jobs/{job_id}/{script_path.name}"],
-                name=f"nexusml-job-{job_id}",
+                name=self.container_name(job_id),
                 detach=True,
                 remove=False,
                 network=self.docker_network,
@@ -141,6 +143,23 @@ class JobExecutor:
                 labels={"nexusml.job_id": job_id},
             )
             self.monitor_container(job_id, container)
+
+    @staticmethod
+    def container_name(job_id: str) -> str:
+        return f"nexusml-job-{job_id}"
+
+    def remove_old_container(self, job_id: str) -> None:
+        """Remove a container left by an attempt whose worker crashed."""
+        try:
+            container = self.docker_client.containers.get(self.container_name(job_id))
+            logger.warning(
+                "Removing %s training container from an earlier attempt of job %s",
+                container.status,
+                job_id,
+            )
+            container.remove(force=True)
+        except docker.errors.NotFound:
+            pass
 
     @contextmanager
     def job_heartbeat(self, job_id: str) -> Iterator[None]:
@@ -242,7 +261,7 @@ class JobExecutor:
 
         for job in jobs:
             try:
-                container = self.docker_client.containers.get(f"nexusml-job-{job['id']}")
+                container = self.docker_client.containers.get(self.container_name(job["id"]))
             except docker.errors.NotFound:
                 logger.warning(
                     "Training container for job %s is missing; waiting for "

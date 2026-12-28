@@ -49,7 +49,7 @@ flowchart LR
     API -->|"read-only artifact ZIP"| Volume
 ```
 
-The dashboard refreshes job and metric data every five seconds. The worker blocks on Redis `BZPOPMIN`, processes one job at a time, and starts a separate training container for each job. While a container runs, the worker refreshes `heartbeat:<job_id>` every 10 seconds with a 30-second expiration. The API checks running jobs every 15 seconds; if a heartbeat has expired, it records the failure and requeues the job while retries remain. By default, a job may be retried three times after its initial attempt.
+The dashboard refreshes job and metric data every five seconds. The worker blocks on Redis `BZPOPMIN`, processes one job at a time, and starts a separate training container for each job. While a container runs, the worker refreshes `heartbeat:<job_id>` every 10 seconds with a 30-second expiration. The API checks running jobs every 15 seconds; if a heartbeat has expired, it records the failure and requeues the job while retries remain. A retry starts training from the beginning and first removes any container left by the previous attempt, even if it is still running. By default, a job may be retried three times after its initial attempt.
 
 Checkpoints and final model files are kept in the shared `training_data` volume; the API mounts that volume read-only when assembling downloads.
 
