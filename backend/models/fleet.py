@@ -1,0 +1,55 @@
+from datetime import datetime
+
+from sqlalchemy import JSON, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy.orm import relationship
+
+from backend.database import Base
+
+
+class Node(Base):
+    __tablename__ = "nodes"
+
+    id = Column(String(64), primary_key=True)
+    state = Column(String(20), nullable=False, default="healthy", server_default="healthy")
+    state_reason = Column(Text, nullable=True)
+    state_changed_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    # How many jobs the node may run at once: one per worker process.
+    job_slots = Column(Integer, nullable=False)
+    memory_gb = Column(Integer, nullable=False)
+    labels = Column(JSON, nullable=False, default=dict)
+    # Whether a node is offline is worked out from this, not stored as a state,
+    # so a node that comes back keeps the state it had.
+    last_seen_at = Column(DateTime, nullable=False)
+
+    gpus = relationship("Gpu", back_populates="node", order_by="Gpu.index")
+
+
+class Gpu(Base):
+    __tablename__ = "gpus"
+
+    id = Column(String(64), primary_key=True)
+    node_id = Column(String(64), ForeignKey("nodes.id"), nullable=False, index=True)
+    index = Column(Integer, nullable=False)
+    model = Column(String(100), nullable=False)
+    memory_mb = Column(Integer, nullable=False)
+    health = Column(String(20), nullable=False, default="ok", server_default="ok")
+    last_metrics = Column(JSON, nullable=False, default=dict)
+
+    node = relationship("Node", back_populates="gpus")
+
+
+class FleetEvent(Base):
+    __tablename__ = "fleet_events"
+    # Agents resend a report they are not sure arrived, so each event is stored once.
+    __table_args__ = (UniqueConstraint("node_id", "dedupe_key"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    node_id = Column(String(64), ForeignKey("nodes.id"), nullable=False)
+    gpu_id = Column(String(64), nullable=True)
+    kind = Column(String(40), nullable=False)
+    code = Column(String(40), nullable=True)
+    severity = Column(String(20), nullable=False)
+    source = Column(String(20), nullable=False)
+    occurred_at = Column(DateTime, nullable=False, index=True)
+    details = Column(JSON, nullable=False, default=dict)
+    dedupe_key = Column(String(128), nullable=True)
