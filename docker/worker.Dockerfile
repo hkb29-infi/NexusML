@@ -6,5 +6,6 @@ RUN pip install --no-cache-dir docker redis requests
 
 COPY worker/templates /workspace/templates
 COPY worker/executor /workspace/executor
+COPY worker/agent /workspace/agent
 
 CMD ["python", "-m", "executor.main"]

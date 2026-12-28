@@ -13,7 +13,7 @@ from backend.database import (
     migrate_job_retry_columns,
 )
 from backend.models import Base
-from backend.api.routes import jobs, auth, experiments, metrics
+from backend.api.routes import jobs, auth, experiments, fleet, metrics
 from backend.core.config import settings
 from backend.services.job_service import job_service
 
@@ -72,6 +72,7 @@ app.include_router(auth.router, prefix="/api/auth", tags=["auth"])
 app.include_router(jobs.router, prefix="/api/jobs", tags=["jobs"])
 app.include_router(experiments.router, prefix="/api/experiments", tags=["experiments"])
 app.include_router(metrics.router, tags=["metrics"])
+app.include_router(fleet.router, prefix="/api/fleet", tags=["fleet"])
 
 @app.get("/")
 def read_root():

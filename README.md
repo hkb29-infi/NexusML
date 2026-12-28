@@ -19,6 +19,7 @@ NexusML brings job submission, isolated training, live metrics, and model artifa
 - Detect workers that stop heartbeating and automatically retry stale jobs up to their configured retry limit.
 - Follow train and epoch loss/accuracy metrics in the dashboard, including charts and metric history.
 - Download a job's available checkpoints and final model as a ZIP archive.
+- See the health of simulated GPU nodes in the **Fleet** tab.
 
 <p align="center">
   <img src="docs/screenshots/nexusml-telemetry.png" alt="NexusML telemetry panel with training metrics, loss and accuracy charts, and artifact download" width="100%">
@@ -99,6 +100,16 @@ docker compose down
 
 The named data volumes are retained when the stack is stopped, so job data and database state are available the next time you start it.
 
+### Simulated GPU fleet
+
+Add three simulated nodes with four GPUs each, then open the **Fleet** tab:
+
+```powershell
+docker compose --profile fleet up --build
+```
+
+A small agent on each node reports its GPUs to the API every 10 seconds. A node that has not reported for 30 seconds shows as offline; try it with `docker compose stop agent-node-2`. The fleet is view-only for now: jobs are not yet placed on these nodes, and the GPU readings are made up.
+
 <details>
   <summary>Sign-in screen</summary>
   <p align="center">
@@ -128,8 +139,10 @@ Heartbeat and reconciliation timings can be overridden through the environment v
 | `JOB_HEARTBEAT_INTERVAL_SECONDS` | `10` | Worker heartbeat refresh |
 | `JOB_HEARTBEAT_TTL_SECONDS` | `30` | Worker heartbeat expiration and API startup grace period |
 | `JOB_RECONCILIATION_INTERVAL_SECONDS` | `15` | API stale-job scan |
+| `AGENT_REPORT_INTERVAL_SECONDS` | `10` | Node agent reports |
+| `FLEET_NODE_TIMEOUT_SECONDS` | `30` | Silence before a node shows as offline |
 
-Keep the heartbeat TTL greater than the refresh interval.
+Keep the heartbeat TTL greater than the refresh interval, and the node timeout greater than the report interval.
 
 ## Job artifacts
 
@@ -172,6 +185,8 @@ User endpoints require a bearer token obtained from the login endpoint. Worker-o
 | `DELETE` | `/api/jobs/{job_id}` | Cancel a queued or running job |
 | `GET` | `/api/jobs/{job_id}/metrics` | Get metrics grouped by metric name |
 | `GET` | `/api/jobs/{job_id}/artifacts` | Download available job artifacts as a ZIP |
+| `GET` | `/api/fleet/nodes` | List every node with its GPUs |
+| `GET` | `/api/fleet/events` | List recent faults and fleet changes |
 
 ## Project layout
 
@@ -179,6 +194,7 @@ User endpoints require a bearer token obtained from the login endpoint. Worker-o
 backend/                   FastAPI routes, persistence, queue services, and tests
 frontend/                  React + TypeScript dashboard
 worker/executor/           Redis consumer and Docker job orchestration
+worker/agent/              Node agent that reports GPU health
 worker/templates/          PyTorch training script template
 docker/                    Service Dockerfiles
 docs/screenshots/          README UI screenshots

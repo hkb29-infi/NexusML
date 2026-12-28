@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     WORKER_TOKEN: str = "local-development-worker-token"
     JOB_HEARTBEAT_TTL_SECONDS: int = Field(default=30, ge=1)
     JOB_RECONCILIATION_INTERVAL_SECONDS: int = Field(default=15, ge=1)
+    FLEET_NODE_TIMEOUT_SECONDS: int = Field(default=30, ge=1)
 
     class Config:
         env_file = ".env"
