@@ -27,9 +27,10 @@ class JobHeartbeatTests(unittest.TestCase):
         executor.redis_client = FakeRedis()
         executor.heartbeat_interval_seconds = 0.01
         executor.heartbeat_ttl_seconds = 0.03
-        heartbeat_key = "heartbeat:test-job"
+        executor.get_job = lambda _: {"attempt_id": 1, "status": "running"}
+        heartbeat_key = "heartbeat:test-job:1"
 
-        with executor.job_heartbeat("test-job"):
+        with executor.job_heartbeat("test-job", 1):
             self.assertEqual(
                 executor.redis_client.values[heartbeat_key],
                 ("alive", 0.03),

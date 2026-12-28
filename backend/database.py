@@ -42,3 +42,16 @@ def migrate_job_retry_columns():
                 "ADD COLUMN IF NOT EXISTS max_retries INTEGER NOT NULL DEFAULT 3"
             )
         )
+
+
+def migrate_job_ownership_columns():
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "ALTER TABLE jobs "
+                "ADD COLUMN IF NOT EXISTS attempt_id INTEGER NOT NULL DEFAULT 0"
+            )
+        )
+        connection.execute(
+            text("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS worker_id VARCHAR(255)")
+        )

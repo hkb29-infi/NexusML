@@ -10,6 +10,7 @@ from backend.database import (
     SessionLocal,
     engine,
     migrate_fleet_columns,
+    migrate_job_ownership_columns,
     migrate_job_retry_columns,
 )
 from backend.models import Base
@@ -20,6 +21,7 @@ from backend.services.job_service import job_service
 migrate_fleet_columns()
 Base.metadata.create_all(bind=engine)
 migrate_job_retry_columns()
+migrate_job_ownership_columns()
 
 logger = logging.getLogger(__name__)
 

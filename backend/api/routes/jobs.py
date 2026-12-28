@@ -8,7 +8,13 @@ import zipfile
 from pathlib import Path
 
 from backend.database import get_db
-from backend.schemas.job import JobCreate, JobResponse, WorkerJobUpdate
+from backend.schemas.job import (
+    JobCreate,
+    JobResponse,
+    WorkerJobClaim,
+    WorkerJobResponse,
+    WorkerJobUpdate,
+)
 from backend.services.job_service import job_service
 from backend.api.deps import get_current_user
 from backend.models.user import User
@@ -199,7 +205,7 @@ def require_worker_token(token: str) -> None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid worker token")
 
 
-@router.get("/internal/queued", response_model=List[JobResponse], include_in_schema=False)
+@router.get("/internal/queued", response_model=List[WorkerJobResponse], include_in_schema=False)
 def get_queued_jobs_for_worker(
     x_worker_token: str = Header(default=""),
     db: Session = Depends(get_db),
@@ -213,7 +219,7 @@ def get_queued_jobs_for_worker(
     )
 
 
-@router.get("/internal/running", response_model=List[JobResponse], include_in_schema=False)
+@router.get("/internal/running", response_model=List[WorkerJobResponse], include_in_schema=False)
 def get_running_jobs_for_worker(
     x_worker_token: str = Header(default=""),
     db: Session = Depends(get_db),
@@ -226,7 +232,7 @@ def get_running_jobs_for_worker(
     )
 
 
-@router.get("/internal/{job_id}", response_model=JobResponse, include_in_schema=False)
+@router.get("/internal/{job_id}", response_model=WorkerJobResponse, include_in_schema=False)
 def get_job_for_worker(
     job_id: uuid.UUID,
     x_worker_token: str = Header(default=""),
@@ -239,7 +245,24 @@ def get_job_for_worker(
     return job
 
 
-@router.patch("/internal/{job_id}", response_model=JobResponse, include_in_schema=False)
+@router.post("/internal/{job_id}/claim", response_model=WorkerJobResponse, include_in_schema=False)
+def claim_job_for_worker(
+    job_id: uuid.UUID,
+    claim: WorkerJobClaim,
+    x_worker_token: str = Header(default=""),
+    db: Session = Depends(get_db),
+):
+    require_worker_token(x_worker_token)
+    job = job_service.claim_job(db, job_id, claim)
+    if job is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Job is not available to this worker",
+        )
+    return job
+
+
+@router.patch("/internal/{job_id}", response_model=WorkerJobResponse, include_in_schema=False)
 def update_job_for_worker(
     job_id: uuid.UUID,
     update_data: WorkerJobUpdate,
@@ -251,6 +274,6 @@ def update_job_for_worker(
     if job is None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Job status changed before the worker update could be applied",
+            detail="Job status or owner changed before the worker update could be applied",
         )
     return job
