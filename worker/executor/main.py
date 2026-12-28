@@ -22,7 +22,12 @@ QUEUE_RECONCILIATION_SECONDS = 30
 # Shorter than the API's stale-job scan, so an idle worker can usually adopt a
 # container that is still training before the API restarts the job.
 RUNNING_RECOVERY_SECONDS = 5
+MONITOR_RETRY_SECONDS = 5
 FINISHED_STATUSES = {"completed", "failed", "cancelled"}
+
+
+class OwnershipLost(Exception):
+    """Another worker has claimed the job since this attempt began."""
 
 
 class JobExecutor:
@@ -99,15 +104,19 @@ class JobExecutor:
         with self.job_heartbeat(job_id, attempt_id) as ownership_lost:
             try:
                 container = self.start_container(job_data)
-                self.monitor_container(job_id, attempt_id, container, ownership_lost)
+            except OwnershipLost:
+                logger.warning("Lost job %s before its container started", job_id)
+                return
             except Exception:
-                logger.exception("Unable to run job %s", job_id)
+                logger.exception("Unable to start job %s", job_id)
                 self.finish_job(
                     job_id,
                     attempt_id,
                     "failed",
-                    error_message="Worker could not start or monitor the training container",
+                    error_message="Worker could not start the training container",
                 )
+                return
+            self.follow_container(job_id, attempt_id, container, ownership_lost)
 
     def claim_job(self, job_id: str, takeover: bool = False) -> dict | None:
         """Become the job's only owner, or return None if another worker has it."""
@@ -124,6 +133,7 @@ class JobExecutor:
 
     def start_container(self, job_data: dict):
         job_id = job_data["id"]
+        attempt_id = job_data["attempt_id"]
         job_dir = self.workspace / job_id
         job_dir.mkdir(parents=True, exist_ok=True)
         with (job_dir / "config.json").open("w", encoding="utf-8") as config_file:
@@ -139,10 +149,7 @@ class JobExecutor:
                 )
             ]
 
-        # Only the worker that claimed the job may replace its container.
-        self.remove_old_container(job_id)
-        return self.docker_client.containers.run(
-            self.training_image,
+        options = dict(
             command=["python", f"/workspace/jobs/{job_id}/{script_path.name}"],
             name=self.container_name(job_id),
             detach=True,
@@ -162,17 +169,39 @@ class JobExecutor:
             mem_limit=f"{job_data['memory_gb']}g",
             shm_size=1024 * 1024 * 1024,
             device_requests=device_requests,
-            labels={"nexusml.job_id": job_id},
+            labels={
+                "nexusml.job_id": job_id,
+                "nexusml.attempt_id": str(attempt_id),
+            },
         )
+        # All attempts share one container name, so Docker lets only one exist.
+        # If a stalled older attempt takes the name first, replace its container.
+        for tries_left in (2, 1, 0):
+            self.remove_old_container(job_id, attempt_id)
+            try:
+                return self.docker_client.containers.run(self.training_image, **options)
+            except docker.errors.APIError as exc:
+                if exc.status_code != 409 or not tries_left:
+                    raise
 
     @staticmethod
     def container_name(job_id: str) -> str:
         return f"nexusml-job-{job_id}"
 
-    def remove_old_container(self, job_id: str) -> None:
-        """Remove a container left by an attempt whose worker crashed."""
+    def remove_old_container(self, job_id: str, attempt_id: int) -> None:
+        """Remove a container left by an older attempt, if this one still owns the job."""
         try:
             container = self.docker_client.containers.get(self.container_name(job_id))
+        except docker.errors.NotFound:
+            container = None
+        # Checked last, because this worker may have stalled since its claim.
+        if not self.owns_job(job_id, attempt_id):
+            raise OwnershipLost(job_id)
+        if container is None:
+            return
+        if int(container.labels.get("nexusml.attempt_id", 0)) > attempt_id:
+            raise OwnershipLost(job_id)
+        try:
             logger.warning(
                 "Removing %s training container from an earlier attempt of job %s",
                 container.status,
@@ -229,13 +258,35 @@ class JobExecutor:
             except redis.RedisError:
                 logger.exception("Unable to refresh heartbeat for job %s", job_id)
             try:
-                job = self.get_job(job_id)
+                if not self.owns_job(job_id, attempt_id):
+                    ownership_lost.set()
+                    return
             except Exception:
                 logger.exception("Unable to check who owns job %s", job_id)
-                continue
-            if job["attempt_id"] != attempt_id or job["status"] != "running":
-                ownership_lost.set()
+
+    def follow_container(
+        self,
+        job_id: str,
+        attempt_id: int,
+        container,
+        ownership_lost: threading.Event,
+    ) -> None:
+        """Monitor a container to its end, through Redis, Docker and API outages.
+
+        Such an error says nothing about the training, so it must not fail the job.
+        """
+        while True:
+            try:
+                self.monitor_container(job_id, attempt_id, container, ownership_lost)
                 return
+            except docker.errors.NotFound:
+                # Letting the heartbeat lapse makes the API retry the job, unless
+                # it already has a new owner.
+                logger.warning("Training container for job %s has disappeared", job_id)
+                return
+            except Exception:
+                logger.exception("Unable to monitor job %s; trying again", job_id)
+                ownership_lost.wait(MONITOR_RETRY_SECONDS)
 
     def monitor_container(
         self,
@@ -259,9 +310,12 @@ class JobExecutor:
             time.sleep(1)
 
         result = container.wait()
-        logs = container.logs(tail=2000).decode("utf-8", errors="replace")
-        if logs:
-            logger.info("Training output for %s:\n%s", job_id, logs[-12000:])
+        try:
+            logs = container.logs(tail=2000).decode("utf-8", errors="replace")
+            if logs:
+                logger.info("Training output for %s:\n%s", job_id, logs[-12000:])
+        except Exception:
+            logger.exception("Unable to read the training output of job %s", job_id)
 
         if cancelled:
             accepted = self.finish_job(job_id, attempt_id, "cancelled")
@@ -345,7 +399,7 @@ class JobExecutor:
             logger.info("Took over job %s from worker %s", job_id, job["worker_id"])
             attempt_id = claimed["attempt_id"]
             with self.job_heartbeat(job_id, attempt_id) as ownership_lost:
-                self.monitor_container(job_id, attempt_id, container, ownership_lost)
+                self.follow_container(job_id, attempt_id, container, ownership_lost)
 
     def generate_training_script(self, job_data: dict, job_dir: Path) -> Path:
         config = job_data["config"]
@@ -365,6 +419,10 @@ class JobExecutor:
 
     def get_job(self, job_id: str) -> dict:
         return self.request("GET", f"/api/jobs/internal/{job_id}").json()
+
+    def owns_job(self, job_id: str, attempt_id: int) -> bool:
+        job = self.get_job(job_id)
+        return job["attempt_id"] == attempt_id and job["status"] == "running"
 
     def finish_job(self, job_id: str, attempt_id: int, status: str, **kwargs) -> bool:
         """Record the result; return False if this attempt no longer owns the job."""

@@ -4,6 +4,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import docker
 import requests
@@ -94,8 +95,9 @@ class FakeApi:
 
 
 class FakeContainer:
-    def __init__(self):
+    def __init__(self, labels=None):
         self.status = "running"
+        self.labels = labels or {}
         self.removed = 0
 
     def reload(self):
@@ -122,8 +124,12 @@ class FakeContainers:
             raise docker.errors.NotFound("no such container")
         return self.started[-1]
 
-    def run(self, image, **kwargs):
-        self.started.append(FakeContainer())
+    def run(self, image, labels=None, **kwargs):
+        if self.started and not self.started[-1].removed:
+            raise docker.errors.APIError(
+                "name in use", response=SimpleNamespace(status_code=409)
+            )
+        self.started.append(FakeContainer(labels))
         return self.started[-1]
 
 
@@ -256,6 +262,98 @@ class TwoWorkerTests(unittest.TestCase):
 
         self.assertEqual(self.api.results, [])
         self.assertEqual(self.containers.started[0].removed, 0)
+
+    def test_brief_monitoring_errors_do_not_fail_the_job(self):
+        patcher = patch("executor.main.MONITOR_RETRY_SECONDS", 0.01)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        worker = self.make_worker("worker-a")
+        failures = {"redis": 1, "docker": 1, "api": 1}
+
+        def fail_once(name, call):
+            def wrapper(*args, **kwargs):
+                if failures[name]:
+                    failures[name] -= 1
+                    raise ConnectionError(name)
+                return call(*args, **kwargs)
+
+            return wrapper
+
+        running = self.start_job(worker)
+        container = self.containers.started[0]
+        self.redis.exists = fail_once("redis", self.redis.exists)
+        container.reload = fail_once("docker", container.reload)
+        finish = fail_once("api", self.api.request)
+        worker.request = lambda method, *args, **kwargs: (
+            finish if method == "PATCH" else self.api.request
+        )(method, *args, **kwargs)
+        self.wait_until(lambda: not failures["redis"] and not failures["docker"])
+        self.assertEqual(self.api.job["status"], "running")
+        container.status = "exited"
+
+        self.join(running)
+        self.assertEqual(failures["api"], 0)
+        self.assertEqual(self.api.results, ["completed"])
+        self.assertEqual(container.removed, 1)
+
+    def stall_before_start(self, worker, meanwhile):
+        """Run a job on a worker that stalls between claiming and starting."""
+        generate = worker.generate_training_script
+
+        def stalled(*args):
+            meanwhile()
+            return generate(*args)
+
+        worker.generate_training_script = stalled
+        worker.execute_job(JOB_ID)
+
+    def test_worker_that_stalled_before_starting_leaves_the_new_container_alone(self):
+        new_owner = []
+
+        def retry_elsewhere():
+            self.redis.values.clear()
+            self.api.job["status"] = "queued"
+            new_owner.append(self.start_job(self.make_worker("worker-b")))
+
+        self.stall_before_start(self.make_worker("worker-a"), retry_elsewhere)
+
+        self.assertEqual(len(self.containers.started), 1)
+        self.assertEqual(self.containers.started[0].removed, 0)
+        self.assertEqual(self.api.job["status"], "running")
+        self.containers.started[0].status = "exited"
+        self.join(new_owner[0])
+        self.assertEqual(self.api.results, ["completed"])
+
+    def test_worker_that_stalled_before_starting_does_not_take_the_name(self):
+        def claimed_elsewhere():
+            self.api.claim("worker-a", takeover=True)
+
+        self.stall_before_start(self.make_worker("worker-a"), claimed_elsewhere)
+
+        self.assertEqual(self.containers.started, [])
+        self.assertEqual(self.api.results, [])
+
+    def test_owner_replaces_a_container_that_an_older_attempt_started_late(self):
+        worker = self.make_worker("worker-b")
+        self.api.job["attempt_id"] = 1
+        run = self.containers.run
+
+        def run_after_older_attempt(image, **kwargs):
+            if not self.containers.started:
+                run(image, labels={"nexusml.attempt_id": "1"})
+            return run(image, **kwargs)
+
+        self.containers.run = run_after_older_attempt
+        running = self.run_in_background(worker.execute_job, JOB_ID)
+        self.wait_until(lambda: len(self.containers.started) == 2)
+
+        self.assertEqual(self.containers.started[0].removed, 1)
+        self.assertEqual(
+            self.containers.started[1].labels["nexusml.attempt_id"], "2"
+        )
+        self.containers.started[1].status = "exited"
+        self.join(running)
+        self.assertEqual(self.api.results, ["completed"])
 
     def test_container_is_removed_when_the_job_was_already_given_up(self):
         frozen = self.start_job(self.make_worker("worker-a", heartbeat_interval=0.2))

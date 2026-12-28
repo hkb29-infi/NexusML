@@ -41,6 +41,7 @@ class FakeContainer:
         self.containers = containers
         self.name = name
         self.status = status
+        self.labels = {}
 
     def reload(self):
         pass
