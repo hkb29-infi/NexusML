@@ -6,7 +6,7 @@ from unittest.mock import patch
 from pydantic import ValidationError
 
 from backend.schemas.job import JobConfig
-from backend.schemas.job import WorkerJobUpdate
+from backend.schemas.job import WorkerJobClaim
 from backend.services.job_service import JobService
 
 
@@ -52,9 +52,9 @@ class JobQueueTests(unittest.TestCase):
     def test_cancelled_job_cannot_be_started_by_a_late_worker(self):
         service = JobService.__new__(JobService)
         job = SimpleNamespace(status="cancelled")
-        with patch.object(service, "get_job", return_value=job):
+        with patch.object(service, "lock_job", return_value=job):
             self.assertIsNone(
-                service.update_job(None, uuid.uuid4(), WorkerJobUpdate(status="running"))
+                service.claim_job(None, uuid.uuid4(), WorkerJobClaim(worker_id="worker-a"))
             )
         self.assertEqual(job.status, "cancelled")
 

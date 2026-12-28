@@ -8,7 +8,7 @@
   <img src="docs/screenshots/nexusml-dashboard.png" alt="NexusML training workspace with job configuration and execution queue" width="100%">
 </p>
 
-NexusML brings job submission, isolated training, live metrics, and model artifact export into one dashboard. The current project is a **local Docker Compose prototype** with a single worker; it is not a cloud-hosted or horizontally scaled service.
+NexusML brings job submission, isolated training, live metrics, and model artifact export into one dashboard. The current project is a **local Docker Compose prototype** that runs one worker by default and can run several on the same Docker host; it is not a cloud-hosted service.
 
 ## What you can do
 
@@ -33,7 +33,7 @@ flowchart LR
     API["FastAPI REST API"]
     DB[("PostgreSQL")]
     Queue[("Redis queue + heartbeat keys")]
-    Worker["Single worker"]
+    Worker["One or more workers"]
     Training["Isolated PyTorch container"]
     Volume[("training_data named volume")]
 
@@ -41,7 +41,7 @@ flowchart LR
     API --> DB
     API --> Queue
     Queue -->|"BZPOPMIN: priority, then FIFO"| Worker
-    Worker -->|"heartbeat:<job_id>"| Queue
+    Worker -->|"heartbeat:<job_id>:<attempt_id>"| Queue
     API -->|"15-second stale-job scan"| Queue
     Worker <-->|"job lifecycle"| API
     Worker -->|"Docker socket"| Training
@@ -50,7 +50,19 @@ flowchart LR
     API -->|"read-only artifact ZIP"| Volume
 ```
 
-The dashboard refreshes job and metric data every five seconds. The worker blocks on Redis `BZPOPMIN`, processes one job at a time, and starts a separate training container for each job. While a container runs, the worker refreshes `heartbeat:<job_id>` every 10 seconds with a 30-second expiration. The API checks running jobs every 15 seconds; if a heartbeat has expired, it records the failure and requeues the job while retries remain. By default, a job may be retried three times after its initial attempt.
+The dashboard refreshes job and metric data every five seconds. Each worker blocks on Redis `BZPOPMIN`, processes one job at a time, and starts a separate training container for each job. While a container runs, the worker refreshes `heartbeat:<job_id>:<attempt_id>` every 10 seconds with a 30-second expiration. The API checks running jobs every 15 seconds; if a heartbeat has expired, it records the failure and requeues the job while retries remain. A retry starts training from the beginning and first removes any container left by the previous attempt, even if it is still running. By default, a job may be retried three times after its initial attempt.
+
+### Running several workers
+
+```bash
+docker compose up --build --scale worker=2
+```
+
+A worker must claim a job through the API before running it. Each claim records the worker in `worker_id` and increases the job's `attempt_id`, and only the latest attempt can report a result. Another worker can take over a running job only after its owner's heartbeat has expired; a worker that restarts in the same container resumes its own job at once. A worker that was only frozen notices that it has lost the job and lets go.
+
+When a worker disappears, an idle worker checks every five seconds and normally adopts the training container, so no progress is lost. If the API's stale-job scan gets there first, or every worker is busy, the job is retried from the beginning instead.
+
+All workers must share the same Docker host and `training_data` volume, and each needs its own hostname, which Compose provides. Workers do not coordinate GPU or memory use, so leave enough of both for every job that can run at once.
 
 Checkpoints and final model files are kept in the shared `training_data` volume; the API mounts that volume read-only when assembling downloads.
 
