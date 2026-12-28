@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import docker
+import requests
 
 from executor.main import JobExecutor
 
@@ -40,6 +41,7 @@ class FakeContainer:
         self.containers = containers
         self.name = name
         self.status = status
+        self.labels = {}
 
     def reload(self):
         pass
@@ -94,6 +96,7 @@ class JobRetryTests(unittest.TestCase):
         self.job = {
             "id": JOB_ID,
             "status": "queued",
+            "attempt_id": 0,
             "gpu_count": 0,
             "memory_gb": 1,
             "config": {
@@ -112,6 +115,7 @@ class JobRetryTests(unittest.TestCase):
         executor.docker_client = SimpleNamespace(containers=self.containers)
         executor.api_url = "http://backend"
         executor.worker_token = "token"
+        executor.worker_id = "worker-a"
         executor.training_image = "image"
         executor.training_volume = "volume"
         executor.docker_network = "network"
@@ -123,10 +127,14 @@ class JobRetryTests(unittest.TestCase):
         self.executor = executor
 
     def request(self, method, path, **kwargs):
-        if method == "PATCH":
-            status = kwargs["json"]["status"]
+        if method == "POST":
             if self.reject_claim:
-                raise RuntimeError("409 Conflict")
+                raise requests.HTTPError(response=SimpleNamespace(status_code=409))
+            self.job["status"] = "running"
+            self.job["attempt_id"] += 1
+            self.events.append("running")
+        elif method == "PATCH":
+            status = kwargs["json"]["status"]
             self.job["status"] = status
             self.events.append(status)
             return None
@@ -142,7 +150,7 @@ class JobRetryTests(unittest.TestCase):
         self.poll_until_queue_is_empty()
 
         self.assertEqual(
-            self.events, ["running", "started", "removed exited", "completed"]
+            self.events, ["running", "started", "completed", "removed exited"]
         )
 
     def test_retry_replaces_container_left_by_crashed_worker(self):
@@ -161,8 +169,8 @@ class JobRetryTests(unittest.TestCase):
                         "running",
                         f"removed {old_status}",
                         "started",
-                        "removed exited",
                         "completed",
+                        "removed exited",
                     ],
                 )
                 self.assertEqual(self.containers.by_name, {})

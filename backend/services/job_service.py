@@ -8,11 +8,16 @@ from datetime import datetime, timedelta
 
 from backend.core.config import settings
 from backend.models.job import Job
-from backend.schemas.job import JobCreate, WorkerJobUpdate
+from backend.schemas.job import JobCreate, WorkerJobClaim, WorkerJobUpdate
 
 
 logger = logging.getLogger(__name__)
 STALE_JOB_ERROR = "failed mid-execution: worker heartbeat expired"
+
+
+def heartbeat_key(job_id: uuid.UUID, attempt_id: int) -> str:
+    """Each attempt has its own key, so an old worker cannot keep a new one alive."""
+    return f"heartbeat:{job_id}:{attempt_id}"
 
 
 class JobService:
@@ -75,9 +80,8 @@ class JobService:
             if job is None:
                 continue
 
-            heartbeat_key = f"heartbeat:{job.id}"
             try:
-                if self.redis_client.exists(heartbeat_key):
+                if self.redis_client.exists(heartbeat_key(job.id, job.attempt_id)):
                     continue
             except redis.RedisError:
                 logger.exception("Unable to check heartbeat for job %s", job.id)
@@ -123,6 +127,16 @@ class JobService:
     def get_job(self, db: Session, job_id: uuid.UUID) -> Optional[Job]:
         """Get job by ID."""
         return db.query(Job).filter(Job.id == job_id).first()
+
+    def lock_job(self, db: Session, job_id: uuid.UUID) -> Optional[Job]:
+        """Get the current row and hold its lock until the transaction ends."""
+        return (
+            db.query(Job)
+            .filter(Job.id == job_id)
+            .populate_existing()
+            .with_for_update()
+            .first()
+        )
     
     def get_user_jobs(
         self,
@@ -140,24 +154,65 @@ class JobService:
         
         return query.order_by(Job.created_at.desc()).offset(skip).limit(limit).all()
     
+    def claim_job(
+        self,
+        db: Session,
+        job_id: uuid.UUID,
+        claim: WorkerJobClaim,
+    ) -> Optional[Job]:
+        """Make a worker the only owner of a job, or return None if it cannot be.
+
+        The row lock serializes competing claims with each other and with
+        reconcile_stale_jobs.
+        """
+        job = self.lock_job(db, job_id)
+        if job is None:
+            return None
+
+        if claim.takeover:
+            if job.status != "running":
+                return None
+            # A worker that asks for its own job has restarted. Any other worker
+            # must wait until the owner's heartbeat has expired.
+            if job.worker_id != claim.worker_id and self.redis_client.exists(
+                heartbeat_key(job.id, job.attempt_id)
+            ):
+                return None
+        else:
+            if job.status != "queued":
+                return None
+            job.status = "running"
+            job.started_at = datetime.utcnow()
+            job.error_message = None
+
+        job.attempt_id += 1
+        job.worker_id = claim.worker_id
+        # Written before the commit, so the job is never running without one.
+        self.redis_client.set(
+            heartbeat_key(job.id, job.attempt_id),
+            "alive",
+            ex=settings.JOB_HEARTBEAT_TTL_SECONDS,
+        )
+        db.commit()
+        db.refresh(job)
+        return job
+
     def update_job(
         self,
         db: Session,
         job_id: uuid.UUID,
         update_data: WorkerJobUpdate,
     ) -> Optional[Job]:
-        """Apply a worker lifecycle update."""
-        job = self.get_job(db, job_id)
-        if not job:
+        """Record how an attempt ended, if that attempt still owns the job."""
+        job = self.lock_job(db, job_id)
+        if job is None or job.attempt_id != update_data.attempt_id:
             return None
         target_status = update_data.status
         if job.status == "cancelled":
             return job if target_status == "cancelled" else None
         if job.status in {"completed", "failed"}:
             return job if target_status == job.status else None
-        if target_status == "running" and job.status != "queued":
-            return None
-        if target_status in {"completed", "failed", "cancelled"} and job.status != "running":
+        if job.status != "running":
             return None
 
         update_dict = update_data.model_dump(exclude_unset=True)

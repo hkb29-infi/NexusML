@@ -22,11 +22,17 @@ class JobCreate(BaseModel):
     max_retries: int = Field(default=3, ge=0)
 
 
+class WorkerJobClaim(BaseModel):
+    worker_id: str = Field(..., min_length=1, max_length=255)
+    # False starts a queued job; True adopts a running job whose worker is gone.
+    takeover: bool = False
+
+
 class WorkerJobUpdate(BaseModel):
-    status: Literal["running", "completed", "failed", "cancelled"]
+    attempt_id: int
+    status: Literal["completed", "failed", "cancelled"]
     error_message: Optional[str] = None
     output_path: Optional[str] = None
-    started_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
 
 
@@ -49,3 +55,8 @@ class JobResponse(BaseModel):
     
     class Config:
         from_attributes = True
+
+
+class WorkerJobResponse(JobResponse):
+    attempt_id: int
+    worker_id: Optional[str] = None
