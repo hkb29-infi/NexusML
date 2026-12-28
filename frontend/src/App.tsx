@@ -1,6 +1,7 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
+import { API_URL, SessionExpiredError, api } from "./api";
+import FleetView from "./FleetView";
 
 type JobStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
 type Job = {
@@ -8,6 +9,8 @@ type Job = {
   name: string;
   status: JobStatus;
   priority: number;
+  retry_count: number;
+  max_retries: number;
   config: {
     model: string;
     dataset: string;
@@ -22,28 +25,8 @@ type Job = {
 type Metric = { step: number; value: number; timestamp: string };
 type MetricsResponse = { job_id: string; metrics: Record<string, Metric[]> };
 
-class SessionExpiredError extends Error {}
-
-async function api<T>(path: string, token?: string, options: RequestInit = {}): Promise<T> {
-  const headers = new Headers(options.headers);
-  if (options.body && !headers.has("Content-Type")) {
-    headers.set("Content-Type", "application/json");
-  }
-  if (token) headers.set("Authorization", `Bearer ${token}`);
-  const response = await fetch(`${API_URL}${path}`, { ...options, headers });
-  if (!response.ok) {
-    if (response.status === 401 && token) {
-      throw new SessionExpiredError("Your session expired. Please sign in again.");
-    }
-    const body = await response.json().catch(() => null);
-    const detail = body && typeof body.detail === "string" ? body.detail : response.statusText;
-    throw new Error(detail || `Request failed (${response.status})`);
-  }
-  if (response.status === 204) return undefined as T;
-  return response.json() as Promise<T>;
-}
-
 function App() {
+  const [view, setView] = useState<"jobs" | "fleet">("jobs");
   const [token, setToken] = useState(() => localStorage.getItem("nexusml-token") || "");
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
@@ -281,21 +264,27 @@ function App() {
     <main className="app-shell">
       <header className="topbar">
         <div className="brand"><span className="brand-mark small">N</span><span>NexusML</span><span className="tag">MLOps</span></div>
+        <nav className="views" aria-label="Views">
+          <button aria-current={view === "jobs" ? "page" : undefined} onClick={() => setView("jobs")}>Jobs</button>
+          <button aria-current={view === "fleet" ? "page" : undefined} onClick={() => setView("fleet")}>Fleet</button>
+        </nav>
         <div className="topbar-actions"><span className="live"><i /> API connected</span><button className="text-button" onClick={signOut}>Sign out</button></div>
       </header>
 
-      <section className="hero">
+      {view === "jobs" && <section className="hero">
         <div>
           <p className="eyebrow">MODEL DEVELOPMENT / JOBS</p>
           <h1>Training workspace</h1>
           <p className="muted">Launch isolated training runs and follow metrics as they arrive.</p>
         </div>
         <div className="summary"><span>{jobs.length}</span><small>Total runs</small></div>
-      </section>
+      </section>}
 
       {error && <div className="banner-error" role="alert">{error}<button onClick={() => setError("")}>Dismiss</button></div>}
 
-      <section className="dashboard-grid">
+      {view === "fleet" && <FleetView token={token} onError={(reason) => handleApiError(reason, "Could not load the fleet")} />}
+
+      {view === "jobs" && <section className="dashboard-grid">
         <aside className="panel create-panel">
           <div className="panel-heading"><div><p className="eyebrow">CONFIGURE</p><h2>New training job</h2></div><span className="icon-badge">+</span></div>
           <form onSubmit={submitJob} className="job-form">
@@ -328,7 +317,7 @@ function App() {
               <div className="job-list">{jobs.map((job) => (
                 <button className={`job-row ${selectedJobId === job.id ? "selected" : ""}`} key={job.id} onClick={() => setSelectedJobId(job.id)}>
                   <span className={`status-dot ${job.status}`} />
-                  <span className="job-info"><strong>{job.name}</strong><small>{job.config.model} · {job.config.dataset} · {job.config.epochs} epochs</small></span>
+                  <span className="job-info"><strong>{job.name}</strong><small>{job.config.model} · {job.config.dataset} · {job.config.epochs} epochs{job.retry_count > 0 && ` · Retry ${job.retry_count} of ${job.max_retries}`}</small></span>
                   <span className={`status-label ${job.status}`}>{job.status}</span>
                   {["queued", "running"].includes(job.status) && <span className="job-cancel" onClick={(event) => { event.stopPropagation(); void cancelJob(job); }}>Cancel</span>}
                 </button>
@@ -380,7 +369,7 @@ function App() {
             )}
           </section>
         </div>
-      </section>
+      </section>}
       <footer>PyTorch · PostgreSQL · Redis · Docker-isolated execution</footer>
     </main>
   );
