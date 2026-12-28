@@ -20,8 +20,9 @@ class Node(Base):
     # Whether a node is offline is worked out from this, not stored as a state,
     # so a node that comes back keeps the state it had.
     last_seen_at = Column(DateTime, nullable=False)
-    # When the API last learned of a warning or critical fault, by its own clock.
-    last_problem_at = Column(DateTime, nullable=True)
+    # Start of the current run of reports without problems, by the API's clock.
+    # A new problem or a silent spell restarts it. Empty if there was never either.
+    clean_since = Column(DateTime, nullable=True)
 
     gpus = relationship("Gpu", back_populates="node", order_by="Gpu.index")
 

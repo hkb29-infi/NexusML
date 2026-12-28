@@ -141,9 +141,15 @@ class FleetTests(unittest.TestCase):
         return node
 
     def let_time_pass(self, **duration):
-        """Move the node's past back, as if this long had gone by without reports."""
+        """Pretend the node has reported without problems for this much longer."""
         node = self.db.get(Node, "node-1")
-        node.last_problem_at -= timedelta(**duration)
+        node.clean_since -= timedelta(**duration)
+        self.db.commit()
+
+    def go_silent(self, **duration):
+        """Pretend this long has gone by since the node's last report."""
+        node = self.db.get(Node, "node-1")
+        node.clean_since -= timedelta(**duration)
         node.last_seen_at -= timedelta(**duration)
         self.db.commit()
 
@@ -228,12 +234,56 @@ class FleetTests(unittest.TestCase):
         self.report(events=[fault("79")])
         self.assert_refused(409, fleet.return_node)
 
-        self.let_time_pass(minutes=5)
+        self.go_silent(minutes=5)
         self.assert_refused(409, fleet.return_node)
 
         self.report(gpus=[gpu(0)])
-        self.let_time_pass(seconds=1)
+        self.let_time_pass(minutes=5)
         self.assert_refused(409, fleet.return_node)
+
+    def test_time_offline_does_not_count_as_time_without_problems(self):
+        self.report(events=[fault("63", key="a")])
+        self.go_silent(hours=1)
+        self.assertEqual(self.report().state, "degraded")
+
+        self.report(events=[fault("79", key="b")])
+        self.go_silent(hours=1)
+        self.report()
+        self.assert_refused(409, fleet.return_node)
+        self.let_time_pass(minutes=1)
+        self.assertEqual(self.act(fleet.return_node).state, "healthy")
+
+    def remove_gpu(self, gpu_id):
+        return lambda node_id, db, user: fleet.remove_gpu(node_id, gpu_id, db, user)
+
+    def test_node_returns_after_a_failed_gpu_is_replaced(self):
+        self.report(events=[fault("79")])
+        replaced = [{**gpu(0), "id": "GPU-NEW"}, gpu(1)]
+        self.report(gpus=replaced)
+        self.let_time_pass(minutes=5)
+        self.assert_refused(409, fleet.return_node)
+
+        self.act(self.remove_gpu("GPU-0"))
+        self.report(gpus=replaced)
+
+        self.assertEqual(self.act(fleet.return_node).state, "healthy")
+        self.assertEqual([item["id"] for item in self.node()["gpus"]], ["GPU-NEW", "GPU-1"])
+        self.assertIn("gpu_removed", [event["kind"] for event in self.events()])
+
+    def test_degraded_node_recovers_after_a_missing_gpu_is_removed(self):
+        self.report()
+        self.report(gpus=[gpu(0)])
+        self.act(self.remove_gpu("GPU-1"))
+
+        self.let_time_pass(minutes=10)
+        self.assertEqual(self.report(gpus=[gpu(0)]).state, "healthy")
+
+    def test_only_a_missing_gpu_can_be_removed(self):
+        self.report()
+
+        self.assert_refused(409, self.remove_gpu("GPU-0"))
+        self.assert_refused(404, self.remove_gpu("GPU-9"))
+        self.assert_refused(403, self.remove_gpu("GPU-0"), enabled=False)
 
     def test_state_changes_are_recorded(self):
         self.report(events=[fault("79")])

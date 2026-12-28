@@ -46,6 +46,9 @@ class FleetService:
         if is_new:
             node = Node(id=node_id, state="healthy", state_changed_at=now)
             db.add(node)
+        elif not self._is_online(node, now):
+            # Nobody knows what happened while the node was silent.
+            node.clean_since = now
         node.job_slots = report.job_slots
         node.memory_gb = report.memory_gb
         node.labels = report.labels
@@ -88,12 +91,27 @@ class FleetService:
             raise FleetActionError(f"{node_id} is offline")
         if self._has_missing_gpu(db, node_id):
             raise FleetActionError(f"{node_id} still has a missing GPU")
-        if node.last_problem_at and node.last_seen_at - node.last_problem_at < RETURN_CLEAN_PERIOD:
+        if node.clean_since and node.last_seen_at - node.clean_since < RETURN_CLEAN_PERIOD:
             raise FleetActionError(
-                f"{node_id} had a problem less than a minute ago. Try again shortly."
+                f"{node_id} has not reported without problems for a minute yet. Try again shortly."
             )
         self._set_state(db, node, "healthy", None, "operator", now)
         self._clear_gpu_health(db, node_id)
+        db.commit()
+        return node
+
+    def remove_gpu(self, db: Session, node_id: str, gpu_id: str) -> Optional[Node]:
+        """Forget a missing GPU, for example after it was replaced by one with a new ID."""
+        node = self._lock_node(db, node_id)
+        gpu = db.query(Gpu).filter(Gpu.id == gpu_id, Gpu.node_id == node_id).first()
+        if node is None or gpu is None:
+            return None
+        if gpu.health != "missing":
+            raise FleetActionError(f"GPU {gpu.index} on {node_id} is not missing")
+        self._add_event(
+            db, node_id, "gpu_removed", "info", "operator", datetime.utcnow(), gpu_id
+        )
+        db.delete(gpu)
         db.commit()
         return node
 
@@ -169,7 +187,7 @@ class FleetService:
         self, db: Session, node: Node, severity: str, reason: str, source: str, now: datetime
     ) -> None:
         """Move a node to the state that a new fault calls for."""
-        node.last_problem_at = now
+        node.clean_since = now
         if severity == "critical" and node.state in ACCEPTING_STATES:
             self._set_state(db, node, "cordoned", reason, source, now)
         elif severity == "critical":
@@ -179,7 +197,7 @@ class FleetService:
             self._set_state(db, node, "degraded", reason, source, now)
 
     def _recover_if_clean(self, db: Session, node: Node, now: datetime) -> None:
-        if node.state != "degraded" or now - node.last_problem_at < DEGRADED_RECOVERY:
+        if node.state != "degraded" or now - node.clean_since < DEGRADED_RECOVERY:
             return
         self._set_state(db, node, "healthy", None, "api", now)
         self._clear_gpu_health(db, node.id)

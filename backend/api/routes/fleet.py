@@ -44,18 +44,18 @@ def get_settings(current_user: User = Depends(get_current_user)):
     return FleetSettingsResponse(actions_enabled=settings.FLEET_ACTIONS_ENABLED)
 
 
-def change_node(action, db: Session, node_id: str) -> NodeStateResponse:
+def change_node(action, db: Session, *ids: str) -> NodeStateResponse:
     if not settings.FLEET_ACTIONS_ENABLED:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Fleet actions are turned off on this server",
         )
     try:
-        node = action(db, node_id)
+        node = action(db, *ids)
     except FleetActionError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     if node is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
     return NodeStateResponse(node_id=node.id, state=node.state, state_reason=node.state_reason)
 
 
@@ -77,6 +77,17 @@ def return_node(
 ):
     """Return a cordoned or quarantined node to service."""
     return change_node(fleet_service.return_to_service, db, node_id)
+
+
+@router.delete("/nodes/{node_id}/gpus/{gpu_id}", response_model=NodeStateResponse)
+def remove_gpu(
+    node_id: str,
+    gpu_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Forget a missing GPU, for example after it was replaced."""
+    return change_node(fleet_service.remove_gpu, db, node_id, gpu_id)
 
 
 @router.post(

@@ -23,7 +23,7 @@ def migrate_fleet_columns():
         connection.execute(
             text(
                 "ALTER TABLE IF EXISTS nodes "
-                "ADD COLUMN IF NOT EXISTS last_problem_at TIMESTAMP"
+                "ADD COLUMN IF NOT EXISTS clean_since TIMESTAMP"
             )
         )
 
