@@ -108,7 +108,9 @@ Add three simulated nodes with four GPUs each, then open the **Fleet** tab:
 docker compose --profile fleet up --build
 ```
 
-A small agent on each node reports its GPUs to the API every 10 seconds. A node that has not reported for 30 seconds shows as offline; try it with `docker compose stop agent-node-2`. Jobs are not yet placed on these nodes, and the GPU readings are made up.
+A small agent on each node reports its GPUs to the API every 10 seconds. A node that has not reported for 30 seconds shows as offline; try it with `docker compose stop agent-node-2`. Jobs do not run on these nodes yet, and the GPU readings are made up.
+
+The API already works out where each queued job would go and logs its choice, but workers still take jobs from the shared queue. See the choices with `docker compose logs backend`.
 
 A node's state follows its faults:
 
@@ -148,6 +150,7 @@ Heartbeat and reconciliation timings can be overridden through the environment v
 | `JOB_RECONCILIATION_INTERVAL_SECONDS` | `15` | API stale-job scan |
 | `AGENT_REPORT_INTERVAL_SECONDS` | `10` | Node agent reports |
 | `FLEET_NODE_TIMEOUT_SECONDS` | `30` | Silence before a node shows as offline |
+| `SCHEDULER_INTERVAL_SECONDS` | `2` | How often the API works out where jobs would go |
 | `FLEET_ACTIONS_ENABLED` | `false` | Buttons that change a node's state |
 
 Keep the heartbeat TTL greater than the refresh interval, and the node timeout greater than the report interval.
@@ -199,6 +202,15 @@ User endpoints require a bearer token obtained from the login endpoint. Worker-o
 | `POST` | `/api/fleet/nodes/{node_id}/cordon` | Stop new jobs on a node |
 | `POST` | `/api/fleet/nodes/{node_id}/return` | Return a node to service |
 | `DELETE` | `/api/fleet/nodes/{node_id}/gpus/{gpu_id}` | Forget a missing GPU |
+
+## Tests
+
+```powershell
+pip install -r backend/requirements.txt pytest
+pytest backend/tests
+```
+
+The scheduler tests need a PostgreSQL database and are skipped without one. Set `TEST_DATABASE_URL` to run them; they work in a temporary schema and leave the rest of the database alone.
 
 ## Project layout
 

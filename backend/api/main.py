@@ -17,6 +17,10 @@ from backend.models import Base
 from backend.api.routes import jobs, auth, experiments, fleet, metrics
 from backend.core.config import settings
 from backend.services.job_service import job_service
+from backend.services.scheduler import scheduler
+
+# Without this, only warnings and errors from this code would be shown.
+logging.basicConfig(level=logging.INFO)
 
 migrate_fleet_columns()
 Base.metadata.create_all(bind=engine)
@@ -31,26 +35,42 @@ def _reconcile_stale_jobs():
         return job_service.reconcile_stale_jobs(db)
 
 
-async def _stale_job_reconciliation_loop():
+def _log_scheduler_choices():
+    with SessionLocal() as db:
+        scheduler.log_choices(db)
+
+
+async def _run_every(seconds: int, task, name: str):
     while True:
-        await asyncio.sleep(settings.JOB_RECONCILIATION_INTERVAL_SECONDS)
+        await asyncio.sleep(seconds)
         try:
-            await asyncio.to_thread(_reconcile_stale_jobs)
+            await asyncio.to_thread(task)
         except Exception:
-            logger.exception("Stale job reconciliation failed")
+            logger.exception("%s failed", name)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    reconciliation_task = asyncio.create_task(_stale_job_reconciliation_loop())
+    loops = [
+        asyncio.create_task(
+            _run_every(
+                settings.JOB_RECONCILIATION_INTERVAL_SECONDS,
+                _reconcile_stale_jobs,
+                "Stale job reconciliation",
+            )
+        ),
+        asyncio.create_task(
+            _run_every(
+                settings.SCHEDULER_INTERVAL_SECONDS, _log_scheduler_choices, "Scheduler pass"
+            )
+        ),
+    ]
     try:
         yield
     finally:
-        reconciliation_task.cancel()
-        try:
-            await reconciliation_task
-        except asyncio.CancelledError:
-            pass
+        for loop in loops:
+            loop.cancel()
+        await asyncio.gather(*loops, return_exceptions=True)
 
 
 app = FastAPI(
