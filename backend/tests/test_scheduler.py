@@ -1,4 +1,5 @@
 import os
+import random
 import threading
 import unittest
 import uuid
@@ -39,6 +40,11 @@ class SchedulerTests(unittest.TestCase):
         self.db.add(self.user)
         self.db.commit()
         self.scheduler = Scheduler()
+        # The lock covers the whole database, where a running API may hold the real one.
+        self.lock_id = random.getrandbits(62)
+        lock = patch("backend.services.scheduler.SCHEDULER_LOCK_ID", self.lock_id)
+        lock.start()
+        self.addCleanup(lock.stop)
         self.job_count = 0
 
     @staticmethod
@@ -248,7 +254,7 @@ class SchedulerTests(unittest.TestCase):
         self.add_node("node-1")
         self.add_job()
         with self.new_session() as other:
-            other.execute(text("SELECT pg_advisory_xact_lock(7301942)"))
+            other.execute(text("SELECT pg_advisory_xact_lock(:id)"), {"id": self.lock_id})
             self.assertEqual(self.book(), {})
 
         self.assertEqual(len(self.book()), 1)
