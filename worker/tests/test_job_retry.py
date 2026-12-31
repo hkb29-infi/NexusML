@@ -66,6 +66,7 @@ class FakeContainers:
     def __init__(self, events):
         self.events = events
         self.by_name = {}
+        self.start_error = None
 
     def add(self, name, status):
         container = FakeContainer(self, name, status)
@@ -80,6 +81,10 @@ class FakeContainers:
     def run(self, image, *, name, **kwargs):
         if name in self.by_name:
             raise docker.errors.APIError("container name is already in use")
+        if self.start_error:
+            # Docker creates the container first, and keeps it if it cannot start.
+            self.add(name, "created").labels = kwargs["labels"]
+            raise self.start_error
         self.events.append("started")
         return self.add(name, "exited")
 
@@ -174,6 +179,34 @@ class JobRetryTests(unittest.TestCase):
                     ],
                 )
                 self.assertEqual(self.containers.by_name, {})
+
+    def test_container_that_cannot_start_is_removed(self):
+        self.containers.start_error = docker.errors.APIError("no GPU")
+
+        with self.assertLogs("executor.main", "ERROR"):
+            self.poll_until_queue_is_empty()
+
+        self.assertEqual(self.events, ["running", "removed created", "failed"])
+        self.assertEqual(self.containers.by_name, {})
+
+    def test_failed_start_leaves_a_newer_attempts_container_alone(self):
+        newer = self.containers.add(CONTAINER_NAME, "running")
+        newer.labels = {"nexusml.attempt_id": "2"}
+
+        self.executor.remove_unstarted_container(JOB_ID, attempt_id=1)
+
+        self.assertIs(self.containers.by_name[CONTAINER_NAME], newer)
+
+    def test_job_is_reported_as_failed_when_docker_does_not_answer(self):
+        def fail(_):
+            raise requests.ConnectionError
+
+        self.containers.get = fail
+
+        with self.assertLogs("executor.main", "ERROR"):
+            self.poll_until_queue_is_empty()
+
+        self.assertEqual(self.events, ["running", "failed"])
 
     def test_old_container_is_kept_when_the_job_cannot_be_claimed(self):
         old_container = self.containers.add(CONTAINER_NAME, "running")

@@ -109,6 +109,7 @@ class JobExecutor:
                 return
             except Exception:
                 logger.exception("Unable to start job %s", job_id)
+                self.remove_unstarted_container(job_id, attempt_id)
                 self.finish_job(
                     job_id,
                     attempt_id,
@@ -210,6 +211,19 @@ class JobExecutor:
             container.remove(force=True)
         except docker.errors.NotFound:
             pass
+
+    def remove_unstarted_container(self, job_id: str, attempt_id: int) -> None:
+        """Remove what Docker leaves behind when it creates a container but cannot start it."""
+        try:
+            container = self.docker_client.containers.get(self.container_name(job_id))
+            # Under the same name there may be a newer attempt's container.
+            if container.labels.get("nexusml.attempt_id") == str(attempt_id):
+                container.remove(force=True)
+        except docker.errors.NotFound:
+            pass
+        except Exception:
+            # The job must still be reported as failed.
+            logger.exception("Unable to remove the container of job %s", job_id)
 
     @contextmanager
     def job_heartbeat(self, job_id: str, attempt_id: int) -> Iterator[threading.Event]:
