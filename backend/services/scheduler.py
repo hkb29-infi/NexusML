@@ -7,7 +7,7 @@ from typing import Dict, List, Optional
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
-from backend.models.fleet import Gpu, GpuAllocation, Node, Placement
+from backend.models.fleet import LIVE_PLACEMENT_STATES, Gpu, GpuAllocation, Node, Placement
 from backend.models.job import Job
 from backend.services.fleet_service import ACCEPTING_STATES, fleet_service
 
@@ -135,7 +135,7 @@ class Scheduler:
     @staticmethod
     def _waiting_jobs(db: Session) -> List[Job]:
         placed = db.query(Placement.id).filter(
-            Placement.job_id == Job.id, Placement.state.in_(["placed", "running"])
+            Placement.job_id == Job.id, Placement.state.in_(LIVE_PLACEMENT_STATES)
         )
         return (
             db.query(Job)

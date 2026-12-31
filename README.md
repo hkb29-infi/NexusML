@@ -149,6 +149,7 @@ Heartbeat and reconciliation timings can be overridden through the environment v
 | `JOB_HEARTBEAT_TTL_SECONDS` | `30` | Worker heartbeat expiration and API startup grace period |
 | `JOB_RECONCILIATION_INTERVAL_SECONDS` | `15` | API stale-job scan |
 | `AGENT_REPORT_INTERVAL_SECONDS` | `10` | Node agent reports |
+| `AGENT_REMOVES_CONTAINERS` | `false` | Node agents remove training containers whose run on the node is over; has no effect until jobs run on these nodes |
 | `FLEET_NODE_TIMEOUT_SECONDS` | `30` | Silence before a node shows as offline |
 | `SCHEDULER_INTERVAL_SECONDS` | `2` | How often the API works out where jobs would go |
 | `FLEET_ACTIONS_ENABLED` | `false` | Buttons that change a node's state |
@@ -219,7 +220,7 @@ The scheduler tests need a PostgreSQL database and are skipped without one. Set 
 backend/                   FastAPI routes, persistence, queue services, and tests
 frontend/                  React + TypeScript dashboard
 worker/executor/           Redis consumer and Docker job orchestration
-worker/agent/              Node agent that reports GPU health
+worker/agent/              Node agent that reports GPU health and removes leftover containers
 worker/templates/          PyTorch training script template
 docker/                    Service Dockerfiles
 docs/screenshots/          README UI screenshots

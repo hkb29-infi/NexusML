@@ -1,4 +1,5 @@
 import unittest
+import uuid
 from datetime import datetime, timedelta
 from unittest.mock import patch
 
@@ -9,7 +10,7 @@ from sqlalchemy.orm import sessionmaker
 
 from backend.api.routes import fleet
 from backend.core.config import settings
-from backend.models.fleet import FleetEvent, Gpu, Node
+from backend.models.fleet import FleetEvent, Gpu, Node, Placement
 from backend.schemas.fleet import FleetEventResponse, NodeReport
 
 
@@ -37,7 +38,7 @@ class FleetTests(unittest.TestCase):
     def setUp(self):
         engine = create_engine("sqlite://")
         self.addCleanup(engine.dispose)
-        for model in (Node, Gpu, FleetEvent):
+        for model in (Node, Gpu, FleetEvent, Placement):
             model.__table__.create(engine)
         self.db = sessionmaker(bind=engine, autoflush=False)()
         self.addCleanup(self.db.close)
@@ -135,6 +136,30 @@ class FleetTests(unittest.TestCase):
             if event["kind"] == "xid"
         }
         self.assertEqual(severities, {"79": "critical", "63": "warning", "13": "info"})
+
+    def test_reply_names_reported_placements_that_are_over(self):
+        self.report()
+        ids = {}
+        for state in ("placed", "running", "releasing", "released"):
+            # A high attempt number stands for a job that was taken over.
+            placement = Placement(
+                job_id=uuid.uuid4(),
+                node_id="node-1",
+                state=state,
+                attempt_id=5,
+                placed_at=datetime.utcnow(),
+            )
+            self.db.add(placement)
+            self.db.commit()
+            ids[state] = placement.id
+        unknown = 999
+
+        response = self.report(placements=[*ids.values(), unknown])
+
+        self.assertEqual(
+            response.ended_placements, [ids["releasing"], ids["released"], unknown]
+        )
+        self.assertEqual(self.report().ended_placements, [])
 
     def node(self):
         [node] = self.nodes()
