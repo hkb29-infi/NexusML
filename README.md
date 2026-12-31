@@ -194,7 +194,7 @@ User endpoints require a bearer token obtained from the login endpoint. Worker-o
 | `GET` | `/api/jobs/` | List the signed-in user's jobs |
 | `GET` | `/api/jobs/{job_id}` | Get job details |
 | `DELETE` | `/api/jobs/{job_id}` | Cancel a queued or running job |
-| `GET` | `/api/jobs/{job_id}/metrics` | Get metrics grouped by metric name |
+| `GET` | `/api/jobs/{job_id}/metrics` | Get metrics grouped by metric name; steps repeated by a retry replace the old ones |
 | `GET` | `/api/jobs/{job_id}/artifacts` | Download available job artifacts as a ZIP |
 | `GET` | `/api/fleet/nodes` | List every node with its GPUs |
 | `GET` | `/api/fleet/events` | List recent faults and fleet changes |

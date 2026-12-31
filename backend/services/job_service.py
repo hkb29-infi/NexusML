@@ -247,7 +247,11 @@ class JobService:
         job_id: uuid.UUID,
         metric_name: Optional[str] = None
     ) -> dict:
-        """Get metrics for a job."""
+        """Get metrics for a job, as one line per metric with rising steps.
+
+        A retry logs again the steps that it repeats. Its points replace the old
+        ones from there on, whether it started over or continued partway.
+        """
         from backend.models.job import Metric
         
         query = db.query(Metric).filter(Metric.job_id == job_id)
@@ -255,7 +259,7 @@ class JobService:
         if metric_name:
             query = query.filter(Metric.metric_name == metric_name)
         
-        metrics = query.order_by(Metric.timestamp).all()
+        metrics = query.order_by(Metric.timestamp, Metric.id).all()
         
         # Group by metric name
         result = {}
@@ -263,7 +267,10 @@ class JobService:
             if metric.metric_name not in result:
                 result[metric.metric_name] = []
             
-            result[metric.metric_name].append({
+            points = result[metric.metric_name]
+            while points and points[-1]["step"] >= metric.step:
+                points.pop()
+            points.append({
                 "step": metric.step,
                 "value": metric.metric_value,
                 "timestamp": metric.timestamp.isoformat()
