@@ -1,6 +1,18 @@
 from datetime import datetime
 
-from sqlalchemy import JSON, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import (
+    JSON,
+    Column,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
 from backend.database import Base
@@ -56,3 +68,49 @@ class FleetEvent(Base):
     occurred_at = Column(DateTime, nullable=False, index=True)
     details = Column(JSON, nullable=False, default=dict)
     dedupe_key = Column(String(128), nullable=True)
+
+
+class Placement(Base):
+    """One run of a job on a node. Rows are kept as history."""
+
+    __tablename__ = "placements"
+    __table_args__ = (
+        Index(
+            "one_live_placement_per_job",
+            "job_id",
+            unique=True,
+            postgresql_where=text("state IN ('placed', 'running')"),
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    job_id = Column(UUID(as_uuid=True), ForeignKey("jobs.id"), nullable=False)
+    node_id = Column(String(64), ForeignKey("nodes.id"), nullable=False, index=True)
+    # The job's latest claim. A takeover raises it while the container keeps running.
+    attempt_id = Column(Integer, nullable=True)
+    # placed, running, releasing, released
+    state = Column(String(20), nullable=False)
+    placed_at = Column(DateTime, nullable=False)
+    claimed_at = Column(DateTime, nullable=True)
+    released_at = Column(DateTime, nullable=True)
+    release_reason = Column(Text, nullable=True)
+
+    allocations = relationship("GpuAllocation")
+
+
+class GpuAllocation(Base):
+    __tablename__ = "gpu_allocations"
+    # The database refuses to book a GPU twice, even if the scheduler has a bug.
+    __table_args__ = (
+        Index(
+            "one_live_allocation_per_gpu",
+            "gpu_id",
+            unique=True,
+            postgresql_where=text("released_at IS NULL"),
+        ),
+    )
+
+    placement_id = Column(Integer, ForeignKey("placements.id"), primary_key=True)
+    # Not a foreign key, so that the history outlives a GPU that was replaced.
+    gpu_id = Column(String(64), primary_key=True)
+    released_at = Column(DateTime, nullable=True)

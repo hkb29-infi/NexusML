@@ -46,7 +46,7 @@ class FleetService:
         if is_new:
             node = Node(id=node_id, state="healthy", state_changed_at=now)
             db.add(node)
-        elif not self._is_online(node, now):
+        elif not self.is_online(node, now):
             # Nobody knows what happened while the node was silent.
             node.clean_since = now
         node.job_slots = report.job_slots
@@ -87,7 +87,7 @@ class FleetService:
         now = datetime.utcnow()
         if node.state not in {"cordoned", "quarantined"}:
             raise FleetActionError(f"{node_id} is {node.state}, so there is nothing to return")
-        if not self._is_online(node, now):
+        if not self.is_online(node, now):
             raise FleetActionError(f"{node_id} is offline")
         if self._has_missing_gpu(db, node_id):
             raise FleetActionError(f"{node_id} still has a missing GPU")
@@ -124,7 +124,7 @@ class FleetService:
                 state=node.state,
                 state_reason=node.state_reason,
                 state_changed_at=node.state_changed_at,
-                online=self._is_online(node, now),
+                online=self.is_online(node, now),
                 job_slots=node.job_slots,
                 memory_gb=node.memory_gb,
                 labels=node.labels,
@@ -153,7 +153,7 @@ class FleetService:
         )
 
     @staticmethod
-    def _is_online(node: Node, now: datetime) -> bool:
+    def is_online(node: Node, now: datetime) -> bool:
         return now - node.last_seen_at < timedelta(seconds=settings.FLEET_NODE_TIMEOUT_SECONDS)
 
     @staticmethod
