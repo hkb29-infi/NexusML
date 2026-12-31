@@ -50,7 +50,7 @@ flowchart LR
     API -->|"read-only artifact ZIP"| Volume
 ```
 
-The dashboard refreshes job and metric data every five seconds. Each worker blocks on Redis `BZPOPMIN`, processes one job at a time, and starts a separate training container for each job. While a container runs, the worker refreshes `heartbeat:<job_id>:<attempt_id>` every 10 seconds with a 30-second expiration. The API checks running jobs every 15 seconds; if a heartbeat has expired, it records the failure and requeues the job while retries remain. A retry starts training from the beginning and first removes any container left by the previous attempt, even if it is still running. By default, a job may be retried three times after its initial attempt.
+The dashboard refreshes job and metric data every five seconds. Each worker blocks on Redis `BZPOPMIN`, processes one job at a time, and starts a separate training container for each job. While a container runs, the worker refreshes `heartbeat:<job_id>:<attempt_id>` every 10 seconds with a 30-second expiration. The API checks running jobs every 15 seconds; if a heartbeat has expired, it records the failure and requeues the job while retries remain. A retry first removes any container left by the previous attempt, even if it is still running, and then continues from the newest checkpoint. Training saves one after every epoch, and also when its container is stopped politely, as `docker stop` does. By default, a job may be retried three times after its initial attempt.
 
 ### Running several workers
 
@@ -60,7 +60,7 @@ docker compose up --build --scale worker=2
 
 A worker must claim a job through the API before running it. Each claim records the worker in `worker_id` and increases the job's `attempt_id`, and only the latest attempt can report a result. Another worker can take over a running job only after its owner's heartbeat has expired; a worker that restarts in the same container resumes its own job at once. A worker that was only frozen notices that it has lost the job and lets go.
 
-When a worker disappears, an idle worker checks every five seconds and normally adopts the training container, so no progress is lost. If the API's stale-job scan gets there first, or every worker is busy, the job is retried from the beginning instead.
+When a worker disappears, an idle worker checks every five seconds and normally adopts the training container, so no progress is lost. If the API's stale-job scan gets there first, or every worker is busy, the job is retried from its last checkpoint instead.
 
 All workers must share the same Docker host and `training_data` volume, and each needs its own hostname, which Compose provides. Workers do not coordinate GPU or memory use, so leave enough of both for every job that can run at once.
 
@@ -162,12 +162,13 @@ The `training_data` Docker volume stores job workspaces under `jobs/<job-id>/`. 
 ```text
 jobs/<job-id>/
 ├── checkpoints/
-│   └── checkpoint_epoch_<n>.pt
+│   ├── checkpoint_epoch_<n>.pt
+│   └── checkpoint_stopped.pt      Only if stopped partway through an epoch
 └── output/
     └── final_model.pt
 ```
 
-The **Download artifacts** action returns a ZIP containing the available `checkpoints/` and `output/` files. PyTorch `.pt` files are binary data, not documents to open in a text editor. `final_model.pt` contains the model state dictionary; each checkpoint also contains the epoch, optimizer state, and loss. For example, inspect a final model file with PyTorch:
+The **Download artifacts** action returns a ZIP containing the available `checkpoints/` and `output/` files. PyTorch `.pt` files are binary data, not documents to open in a text editor. `final_model.pt` contains the model state dictionary; each checkpoint also contains the epoch, optimizer state, loss, and what a retry needs to continue. For example, inspect a final model file with PyTorch:
 
 ```python
 import torch
@@ -206,11 +207,11 @@ User endpoints require a bearer token obtained from the login endpoint. Worker-o
 ## Tests
 
 ```powershell
-pip install -r backend/requirements.txt pytest
-pytest backend/tests
+pip install -r backend/requirements.txt docker pytest
+pytest
 ```
 
-The scheduler tests need a PostgreSQL database and are skipped without one. Set `TEST_DATABASE_URL` to run them; they work in a temporary schema and leave the rest of the database alone.
+The scheduler tests need a PostgreSQL database and are skipped without one. Set `TEST_DATABASE_URL` to run them; they work in a temporary schema and leave the rest of the database alone. The training script tests are skipped unless `torch` and `torchvision` are installed.
 
 ## Project layout
 
