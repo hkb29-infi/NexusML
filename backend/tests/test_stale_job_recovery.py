@@ -3,6 +3,8 @@ import uuid
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
+import redis
+
 from backend.models.job import Job
 from backend.services.job_service import JobService, STALE_JOB_ERROR
 
@@ -39,12 +41,13 @@ class FakeQuery:
 class FakeSession:
     def __init__(self, jobs):
         self.jobs = jobs
+        self.saved = []
 
     def query(self, _):
         return FakeQuery(self.jobs)
 
     def commit(self):
-        pass
+        self.saved.append([(job.status, job.retry_count) for job in self.jobs])
 
     def rollback(self):
         pass
@@ -101,6 +104,27 @@ class StaleJobRecoveryTests(unittest.TestCase):
         self.assertEqual(job.error_message, STALE_JOB_ERROR)
         self.assertIsNone(job.started_at)
         self.assertEqual(set(service.redis_client.entries), {str(job.id)})
+
+    def test_retry_is_saved_in_one_step(self):
+        # A crash after any save must leave a job that still gets its retry.
+        db = FakeSession([make_running_job()])
+
+        self.make_service().reconcile_stale_jobs(db)
+
+        self.assertEqual(db.saved, [[("queued", 1)]])
+
+    def test_job_stays_queued_when_redis_is_down(self):
+        job = make_running_job()
+        service = self.make_service()
+
+        def fail(*_):
+            raise redis.ConnectionError
+
+        service.redis_client.zadd = fail
+        with self.assertLogs("backend.services.job_service", "ERROR"):
+            service.reconcile_stale_jobs(FakeSession([job]))
+
+        self.assertEqual((job.status, job.retry_count), ("queued", 1))
 
     def test_missing_heartbeat_fails_job_after_retry_limit(self):
         job = make_running_job(retry_count=3, max_retries=3)

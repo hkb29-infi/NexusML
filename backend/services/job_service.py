@@ -92,37 +92,41 @@ class JobService:
             ):
                 continue
 
-            job.status = "failed"
             job.error_message = STALE_JOB_ERROR
-            job.completed_at = now
-            db.commit()
             stale_count += 1
             logger.warning("Job %s %s", job.id, STALE_JOB_ERROR)
 
             if job.retry_count >= job.max_retries:
+                job.status = "failed"
+                job.completed_at = now
+                db.commit()
                 continue
 
             job.retry_count += 1
-            job.status = "queued"
-            job.started_at = None
-            job.completed_at = None
-            db.commit()
-
-            try:
-                if not self.enqueue_job(db, job.id):
-                    logger.error(
-                        "Could not requeue stale job %s; it is no longer queued",
-                        job.id,
-                    )
-            except redis.RedisError:
-                db.rollback()
-                logger.exception(
-                    "Could not enqueue recovered job %s; it will be reconciled "
-                    "from PostgreSQL",
-                    job.id,
-                )
+            self.requeue_job(db, job)
 
         return stale_count
+
+    def requeue_job(self, db: Session, job: Job) -> None:
+        """Put a locked job back in the queue, along with the caller's changes to it.
+
+        Everything is saved in one commit, so a crash cannot leave the job half
+        requeued. Workers add queued jobs that are missing from Redis.
+        """
+        job_id = job.id
+        job.status = "queued"
+        job.started_at = None
+        job.completed_at = None
+        db.commit()
+
+        try:
+            if not self.enqueue_job(db, job_id):
+                logger.error("Could not requeue job %s; it is no longer queued", job_id)
+        except redis.RedisError:
+            db.rollback()
+            logger.exception(
+                "Could not add job %s to Redis; a worker will add it from PostgreSQL", job_id
+            )
     
     def get_job(self, db: Session, job_id: uuid.UUID) -> Optional[Job]:
         """Get job by ID."""
