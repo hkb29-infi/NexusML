@@ -4,7 +4,7 @@ from typing import List, Optional
 from sqlalchemy.orm import Session, selectinload
 
 from backend.core.config import settings
-from backend.models.fleet import FleetEvent, Gpu, Node
+from backend.models.fleet import LIVE_PLACEMENT_STATES, FleetEvent, Gpu, Node, Placement
 from backend.schemas.fleet import NodeReport, NodeResponse
 
 # Based on NVIDIA's Xid catalog and GPU node triage guide:
@@ -114,6 +114,20 @@ class FleetService:
         db.delete(gpu)
         db.commit()
         return node
+
+    def ended_placements(self, db: Session, placement_ids: List[int]) -> List[int]:
+        """Which of these placements are over, so that no container should be left.
+
+        Attempt numbers do not matter here: when another worker takes over a job,
+        the number rises but the placement and its container stay the same.
+        """
+        live = {
+            placement_id
+            for (placement_id,) in db.query(Placement.id).filter(
+                Placement.id.in_(placement_ids), Placement.state.in_(LIVE_PLACEMENT_STATES)
+            )
+        }
+        return [placement_id for placement_id in placement_ids if placement_id not in live]
 
     def list_nodes(self, db: Session) -> List[NodeResponse]:
         now = datetime.utcnow()

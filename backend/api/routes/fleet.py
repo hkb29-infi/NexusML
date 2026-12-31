@@ -104,4 +104,8 @@ def report_node(
     if x_worker_token != settings.WORKER_TOKEN:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid worker token")
     node = fleet_service.record_report(db, node_id, report)
-    return NodeReportResponse(node_id=node.id, state=node.state)
+    return NodeReportResponse(
+        node_id=node.id,
+        state=node.state,
+        ended_placements=fleet_service.ended_placements(db, report.placements or []),
+    )

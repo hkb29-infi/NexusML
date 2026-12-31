@@ -37,6 +37,8 @@ class NodeReport(BaseModel):
     labels: Dict[str, str] = Field(default_factory=dict)
     gpus: List[GpuReport] = Field(default_factory=list)
     events: List[FaultReport] = Field(default_factory=list)
+    # Placements that have a container on the node, or None if the agent cannot tell.
+    placements: Optional[List[int]] = None
 
     @model_validator(mode="after")
     def gpu_ids_are_unique(self) -> "NodeReport":
@@ -48,13 +50,17 @@ class NodeReport(BaseModel):
 class NodeReportResponse(BaseModel):
     node_id: str
     state: str
+    # Reported placements that are over, so their containers must go.
+    ended_placements: List[int]
 
 
 class FleetSettingsResponse(BaseModel):
     actions_enabled: bool
 
 
-class NodeStateResponse(NodeReportResponse):
+class NodeStateResponse(BaseModel):
+    node_id: str
+    state: str
     state_reason: Optional[str] = None
 
 

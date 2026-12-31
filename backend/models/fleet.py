@@ -70,6 +70,11 @@ class FleetEvent(Base):
     dedupe_key = Column(String(128), nullable=True)
 
 
+# In these states a job is meant to run. A placement that is "releasing" is over,
+# but holds its GPUs until its container is gone.
+LIVE_PLACEMENT_STATES = ("placed", "running")
+
+
 class Placement(Base):
     """One run of a job on a node. Rows are kept as history."""
 
