@@ -139,7 +139,8 @@ class Scheduler:
         )
         return (
             db.query(Job)
-            .filter(Job.status == "queued", ~placed.exists())
+            # Workers skip jobs without an owner, which old databases can still hold.
+            .filter(Job.status == "queued", Job.user_id.is_not(None), ~placed.exists())
             .order_by(Job.priority.desc(), Job.created_at, Job.id)
             .populate_existing()
             # A job that is being claimed or cancelled is left for the next pass.

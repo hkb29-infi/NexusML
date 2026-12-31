@@ -138,6 +138,18 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(len(self.book()), 1)
         self.assertEqual(self.book(), {})
 
+    def test_jobs_without_an_owner_take_no_capacity(self):
+        # Databases from before jobs had owners still allow and hold such jobs.
+        self.db.execute(text("ALTER TABLE jobs ALTER COLUMN user_id DROP NOT NULL"))
+        self.add_node("node-1", job_slots=1)
+        self.add_job(user_id=None)
+        owned = self.add_job()
+
+        decisions = self.book()
+
+        self.assertEqual(list(decisions), [owned])
+        self.assertEqual(decisions[owned].node_id, "node-1")
+
     def test_degraded_node_is_used_only_when_no_healthy_node_fits(self):
         self.add_node("node-1", gpus=1, state="degraded")
         self.add_node("node-2", gpus=1)
